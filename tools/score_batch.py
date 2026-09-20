@@ -1,0 +1,201 @@
+"""Батчевый скорер: та же метрика, что у построчного, но в ~N раз быстрее.
+
+Построчный `tools/score_subset.py` тратит ~25 минут на полный valid, потому что
+делает 37.46M вызовов `predict(DataPoint)` из Python. Здесь рекуррентность
+разворачивается внутри одной операции ONNX Runtime: модели скармливается сразу
+`(batch, 20000, 112)`, и она сама прогоняет 20 000 шагов в C++.
+
+Требование к модели: она должна быть чистой рекуррентной сетью без пошаговой
+логики на Python (как baseline). Статические размерности batch/seq в ONNX
+переписываются в динамические на лету, файл на диске не меняется.
+
+Метрика считается ТОЛЬКО через `utils.GlobalAccumulator` — ровно как в
+построчном скорере, чтобы смена метрики подхватывалась сама.
+
+    .venv/bin/python tools/score_batch.py --sequences 100
+    .venv/bin/python tools/score_batch.py --onnx runs/my_model.onnx
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import numpy as np
+import onnx
+import onnxruntime as ort
+import pyarrow.parquet as pq
+
+from utils import (  # noqa: E402
+    FEATURE_COLUMNS, N_FEATURES, SEQUENCE_LENGTH, TARGET_COLUMNS, WARMUP,
+    GlobalAccumulator, validate_sequence,
+)
+
+BATCH_DIM = 'batch'
+SEQ_DIM = 'seq'
+# Формы ONNX-графа, которые ломают динамический батч: размерности зашиты в
+# константы, а не выводятся из входа.
+SHAPE_SENSITIVE_OPS = {'Reshape', 'Expand', 'ConstantOfShape', 'Tile'}
+
+
+def batchify(onnx_path: Path) -> bytes:
+    """Сделать оси batch и seq динамическими. Возвращает модель в памяти.
+
+    Раскладка выводится из графа: входы GRU с номером 5 (`initial_h`) и выходы
+    с номером 1 (`Y_h`) — это скрытые состояния `[num_directions, batch, hidden]`,
+    у них батч по оси 1. Остальные трёхмерные входы/выходы — `[batch, seq, ...]`.
+    """
+    model = onnx.load(str(onnx_path))
+    graph = model.graph
+
+    hidden_names = set()
+    for node in graph.node:
+        if node.op_type in ('GRU', 'LSTM', 'RNN'):
+            if len(node.input) > 5 and node.input[5]:
+                hidden_names.add(node.input[5])
+            if len(node.input) > 6 and node.input[6]:
+                hidden_names.add(node.input[6])
+            hidden_names.update(name for name in node.output[1:] if name)
+
+    risky = sorted({n.op_type for n in graph.node if n.op_type in SHAPE_SENSITIVE_OPS})
+    if risky:
+        print(f'! в графе есть операции с зашитыми формами: {risky}; '
+              f'сверьте результат с построчным скорером', file=sys.stderr)
+
+    patched = []
+    for value in list(graph.input) + list(graph.output):
+        dims = value.type.tensor_type.shape.dim
+        if len(dims) != 3:
+            continue
+        axes = {1: BATCH_DIM} if value.name in hidden_names else {0: BATCH_DIM, 1: SEQ_DIM}
+        for axis, name in axes.items():
+            dims[axis].ClearField('dim_value')
+            dims[axis].dim_param = name
+        patched.append(f'{value.name}:{sorted(axes)}')
+    if not patched:
+        raise ValueError('не нашёл трёхмерных входов/выходов — модель не того вида')
+    return model.SerializeToString()
+
+
+def make_session(model_bytes: bytes, threads: int) -> ort.InferenceSession:
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = threads
+    options.inter_op_num_threads = 1
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    return ort.InferenceSession(model_bytes, sess_options=options,
+                                providers=['CPUExecutionProvider'])
+
+
+class BatchRunner:
+    """Прогон сразу нескольких последовательностей целиком."""
+
+    def __init__(self, onnx_path: Path, threads: int):
+        self.session = make_session(batchify(onnx_path), threads)
+        inputs = self.session.get_inputs()
+        feature_inputs = [i for i in inputs if i.shape[-1] == N_FEATURES]
+        if len(feature_inputs) != 1:
+            raise ValueError(f'ожидал ровно один вход с {N_FEATURES} признаками, '
+                             f'нашёл {[i.name for i in inputs]}')
+        self.features_name = feature_inputs[0].name
+        # Остальные входы — начальные скрытые состояния [num_directions, batch, hidden].
+        self.hidden_specs = [(i.name, int(i.shape[0]), int(i.shape[2]))
+                             for i in inputs if i.name != self.features_name]
+        outputs = self.session.get_outputs()
+        prediction_outputs = [o for o in outputs if o.shape[-1] == len(TARGET_COLUMNS)]
+        if len(prediction_outputs) != 1:
+            raise ValueError(f'ожидал ровно один выход с {len(TARGET_COLUMNS)} таргетами, '
+                             f'нашёл {[o.name for o in outputs]}')
+        self.prediction_name = prediction_outputs[0].name
+
+    def run(self, features: np.ndarray) -> np.ndarray:
+        """(B, T, 112) float32 -> (B, T, 2) float32."""
+        batch = features.shape[0]
+        feeds = {self.features_name: features}
+        for name, directions, hidden in self.hidden_specs:
+            feeds[name] = np.zeros((directions, batch, hidden), dtype=np.float32)
+        prediction = self.session.run([self.prediction_name], feeds)[0]
+        return np.asarray(prediction, dtype=np.float32)
+
+
+def read_sequence(parquet: pq.ParquetFile, group: int):
+    table = parquet.read_row_group(group)
+    seq, need = validate_sequence(table)
+    features = np.column_stack([table[c].to_numpy() for c in FEATURE_COLUMNS]).astype(np.float32)
+    targets = np.column_stack([table[c].to_numpy() for c in TARGET_COLUMNS]).astype(np.float32)
+    mask = table['is_scored'].to_numpy().astype(bool) & need
+    return seq, features, targets, mask
+
+
+def score(onnx_path: Path, validation: Path, sequences: int, batch: int,
+          threads: int, offset: int = 0, quiet: bool = False):
+    parquet = pq.ParquetFile(validation)
+    expected = ['seq_ix', 'step_in_seq', 'need_prediction', 'is_scored',
+                *FEATURE_COLUMNS, *TARGET_COLUMNS]
+    if parquet.schema_arrow.names != expected:
+        raise ValueError('нужна размеченная схема valid')
+
+    total = parquet.num_row_groups
+    if offset >= total:
+        raise ValueError(f'offset {offset} >= числа последовательностей {total}')
+    last = total if sequences <= 0 else min(offset + sequences, total)
+    groups = range(offset, last)
+
+    runner = BatchRunner(onnx_path, threads)
+    accumulator = GlobalAccumulator()
+    seen = set()
+    started = time.perf_counter()
+
+    for chunk_start in range(groups.start, groups.stop, batch):
+        chunk = range(chunk_start, min(chunk_start + batch, groups.stop))
+        read = [read_sequence(parquet, group) for group in chunk]
+        features = np.stack([item[1] for item in read])
+        predictions = runner.run(features)
+        for (seq, _, targets, mask), prediction in zip(read, predictions):
+            if seq in seen:
+                raise ValueError('дубль seq_ix')
+            seen.add(seq)
+            # Warm-up остаётся NaN — ровно как в построчном скорере.
+            block = np.full((SEQUENCE_LENGTH, 2), np.nan, dtype=np.float32)
+            block[WARMUP:] = prediction[WARMUP:]
+            accumulator.add(targets, block, mask)
+        if not quiet:
+            done = chunk.stop - groups.start
+            elapsed = time.perf_counter() - started
+            rate = elapsed / done
+            print(f'[{done}/{len(groups)}] {elapsed:.1f} с, '
+                  f'{rate * 1e6 / SEQUENCE_LENGTH:.2f} мкс/строку, '
+                  f'осталось ~{rate * (len(groups) - done):.0f} с', flush=True)
+
+    elapsed = time.perf_counter() - started
+    result = accumulator.result()
+    result['rows_seen'] = len(seen) * SEQUENCE_LENGTH
+    result['predictions_required'] = len(seen) * (SEQUENCE_LENGTH - WARMUP)
+    result['sequences'] = len(seen)
+    result['elapsed_min'] = round(elapsed / 60, 2)
+    result['us_per_row'] = round(elapsed * 1e6 / (len(seen) * SEQUENCE_LENGTH), 2)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--onnx', default=str(ROOT / 'baseline' / 'baseline.onnx'))
+    parser.add_argument('--validation', default=str(ROOT / 'datasets' / 'valid.parquet'))
+    parser.add_argument('--sequences', type=int, default=0, help='0 = все')
+    parser.add_argument('--offset', type=int, default=0, help='с какого row group начать')
+    parser.add_argument('--batch', type=int, default=8, help='последовательностей за раз')
+    parser.add_argument('--threads', type=int, default=4, help='потоки ORT (локально, не в сабмите)')
+    parser.add_argument('--quiet', action='store_true')
+    args = parser.parse_args()
+
+    result = score(Path(args.onnx), Path(args.validation), args.sequences,
+                   args.batch, args.threads, args.offset, args.quiet)
+    for key, value in result.items():
+        print(f'{key}: {value}')
+
+
+if __name__ == '__main__':
+    main()
