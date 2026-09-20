@@ -1,0 +1,96 @@
+"""Заливка подвыборки на Kaggle приватным датасетом.
+
+Данные соревнования распространять запрещено — публикация = дисквалификация.
+Поэтому: `kaggle datasets create` вызывается без `--public`, а после заливки
+приватность **перепроверяется запросом к API**, а не принимается на веру.
+
+    .venv/bin/python tools/kaggle_upload.py --dir data/subset_200
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+KAGGLE = str(ROOT / '.venv' / 'bin' / 'kaggle')
+
+
+def run(*args: str) -> str:
+    result = subprocess.run([KAGGLE, *args], capture_output=True, text=True)
+    output = (result.stdout or '') + (result.stderr or '')
+    if result.returncode != 0:
+        raise SystemExit(f'kaggle {" ".join(args)} упал:\n{output}')
+    return output
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--dir', required=True)
+    parser.add_argument('--user', default='badzhik')
+    parser.add_argument('--slug', default=None, help='по умолчанию по имени папки')
+    parser.add_argument('--new-version', action='store_true', help='обновить существующий датасет')
+    args = parser.parse_args()
+
+    folder = Path(args.dir).resolve()
+    manifest = json.loads((folder / 'manifest.json').read_text())
+    slug = args.slug or f'wnn-{folder.name.replace("_", "-")}'
+    dataset = f'{args.user}/{slug}'
+
+    (folder / 'dataset-metadata.json').write_text(json.dumps({
+        'title': f'wnn {folder.name.replace("_", " ")}',
+        'id': dataset,
+        'licenses': [{'name': 'other'}],
+    }, indent=2))
+
+    size = sum(f.stat().st_size for f in folder.iterdir()) / 2**20
+    print(f'{dataset}: {manifest["sequences"]} последовательностей, {size:.0f} МБ')
+
+    started = time.perf_counter()
+    if args.new_version:
+        print(run('datasets', 'version', '-p', str(folder), '-m',
+                  f'{manifest["sequences"]} sequences, seed {manifest["seed"]}', '-q'))
+    else:
+        # Без --public: датасет создаётся приватным.
+        print(run('datasets', 'create', '-p', str(folder), '-q'))
+    print(f'заливка: {(time.perf_counter() - started) / 60:.1f} мин '
+          f'({size / (time.perf_counter() - started):.1f} МБ/с)')
+
+    verify_private(dataset, slug)
+    print(f'\nна Kaggle подключать как: /kaggle/input/{slug}/')
+
+
+def verify_private(dataset: str, slug: str) -> None:
+    """Спросить у сервера, приватный ли датасет.
+
+    `datasets list --mine` индексируется с задержкой и сразу после заливки
+    возвращает пусто, поэтому источник правды — `datasets metadata`: она
+    отдаёт запись сервера с полем isPrivate.
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        run('datasets', 'metadata', '-p', tmp, dataset)
+        info = json.loads((Path(tmp) / 'dataset-metadata.json').read_text()).get('info', {})
+    private = info.get('isPrivate')
+    if private is not True:
+        raise SystemExit(
+            f'!!! {dataset}: isPrivate={private!r} — данные соревнования '
+            f'распространять запрещено, удалить немедленно:\n'
+            f'    .venv/bin/kaggle datasets delete {dataset}')
+    print(f'приватность подтверждена сервером: isPrivate={private}')
+
+    # Вторая, независимая проверка: приватного датасета не должно быть видно
+    # в публичном поиске.
+    public = run('datasets', 'list', '-s', slug, '--csv')
+    if slug in public:
+        raise SystemExit(f'!!! {dataset} виден в публичном поиске:\n{public}')
+    print('в публичном поиске не виден')
+    print(run('datasets', 'files', dataset))
+
+
+if __name__ == '__main__':
+    main()
