@@ -97,7 +97,8 @@ def main():
     print(f'построчно: {rowwise_seconds:.1f} с ({rowwise_seconds * 1e6 / (groups.stop * SEQUENCE_LENGTH):.1f} мкс/строку)')
     print(f'батчем:    {batch_seconds:.1f} с ({batch_seconds * 1e6 / (groups.stop * SEQUENCE_LENGTH):.2f} мкс/строку)'
           f' — ускорение ×{rowwise_seconds / batch_seconds:.1f}')
-    print(f'max|Δprediction| = {worst:.3e} на {worst_at} (допуск {PREDICTION_TOLERANCE:.0e})')
+    where = f'на {worst_at}' if worst_at is not None else 'совпадение побитово'
+    print(f'max|Δprediction| = {worst:.3e} {where} (допуск {PREDICTION_TOLERANCE:.0e})')
     failures = []
     if worst > PREDICTION_TOLERANCE:
         failures.append('прогнозы расходятся сильнее допуска')
