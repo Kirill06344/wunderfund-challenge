@@ -6,6 +6,10 @@
 #
 # Обе обязательны: отложка — индикатор, а не критерий, и выбирать между
 # чекпойнтами можно только по полному valid.
+#
+# Если рядом лежит `<stem>_batch.onnx` (модель с отклонениями от EMA на входе),
+# скорер берёт его: батчевый прогон не умеет пошаговых состояний сверх GRU,
+# и расширенный вход ему считают заранее. Веса там те же самые.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="$ROOT/.venv/bin/python"
@@ -17,18 +21,19 @@ LAST_LOG="$ROOT/runs/valid_${SLUG}_last.log"
 EMA_LOG="$ROOT/runs/valid_${SLUG}_ema.log"
 [ -f "$MODEL/model.onnx" ] || { echo "нет $MODEL/model.onnx" >&2; exit 1; }
 
-echo "считаю model.onnx (лучшая по отложке) → $(basename "$BEST_LOG")"
-"$PY" "$ROOT/tools/score_batch.py" --onnx "$MODEL/model.onnx" --quiet > "$BEST_LOG"
+graph() {  # $1 — stem: печатает граф для батчевого скорера
+    [ -f "$MODEL/$1_batch.onnx" ] && echo "$MODEL/$1_batch.onnx" || echo "$MODEL/$1.onnx"
+}
 
-if [ -f "$MODEL/model_last.onnx" ]; then
-    echo "считаю model_last.onnx (последняя эпоха) → $(basename "$LAST_LOG")"
-    "$PY" "$ROOT/tools/score_batch.py" --onnx "$MODEL/model_last.onnx" --quiet > "$LAST_LOG"
-fi
+score() {  # $1 — stem, $2 — подпись, $3 — лог
+    [ -f "$MODEL/$1.onnx" ] || return 0
+    echo "считаю $(basename "$(graph "$1")") ($2) → $(basename "$3")"
+    "$PY" "$ROOT/tools/score_batch.py" --onnx "$(graph "$1")" --quiet > "$3"
+}
 
-if [ -f "$MODEL/model_ema.onnx" ]; then
-    echo "считаю model_ema.onnx (EMA весов) → $(basename "$EMA_LOG")"
-    "$PY" "$ROOT/tools/score_batch.py" --onnx "$MODEL/model_ema.onnx" --quiet > "$EMA_LOG"
-fi
+score model      'лучшая по отложке' "$BEST_LOG"
+score model_last 'последняя эпоха'   "$LAST_LOG"
+score model_ema  'EMA весов'         "$EMA_LOG"
 
 show() {  # $1 — подпись, $2 — лог скорера
     [ -f "$2" ] || return 0

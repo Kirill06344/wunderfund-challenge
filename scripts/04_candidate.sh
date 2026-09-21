@@ -21,6 +21,10 @@ esac
 
 MODEL="$ROOT/runs/$SLUG/model/$SRC"
 [ -f "$MODEL" ] || { echo "нет $MODEL" >&2; exit 1; }
+# Сверять построчный путь есть с чем только через батчевый граф той же модели:
+# у модели с отклонениями от EMA это отдельный файл рядом (см. 03_validate.sh).
+BATCH="${MODEL%.onnx}_batch.onnx"
+[ -f "$BATCH" ] || BATCH="$MODEL"
 
 CAND="$ROOT/runs/candidate_$SLUG"
 ZIP="$ROOT/runs/submission_$SLUG.zip"
@@ -32,7 +36,7 @@ echo "кандидат: $CAND (из $SRC)"
 
 echo
 echo "=== 1/4 батчевый скорер против построчного ==="
-"$PY" "$ROOT/tools/check_batch_equiv.py" --onnx "$CAND/model.onnx" \
+"$PY" "$ROOT/tools/check_batch_equiv.py" --onnx "$BATCH" \
     --solution "$CAND/solution.py" --sequences 5 | tail -6
 
 echo

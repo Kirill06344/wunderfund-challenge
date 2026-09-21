@@ -6,7 +6,12 @@
 `(batch, 20000, 112)`, и она сама прогоняет 20 000 шагов в C++.
 
 Требование к модели: она должна быть чистой рекуррентной сетью без пошаговой
-логики на Python (как baseline). Статические размерности batch/seq в ONNX
+логики на Python (как baseline). Если граф ждёт расширенный вход (112 сырых
+признаков плюс отклонения от EMA — `model_batch.onnx`, рядом с ним
+`model_batch.meta.json` со шкалами), отклонения считаются здесь по всей
+последовательности сразу, той же формулой и в том же порядке операций, что
+шаговый граф в `submission/solution.py`: расхождение проверяет
+`tools/check_batch_equiv.py`. Статические размерности batch/seq в ONNX
 переписываются в динамические на лету, файл на диске не меняется.
 
 Метрика считается ТОЛЬКО через `utils.GlobalAccumulator` — ровно как в
@@ -18,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -90,6 +96,22 @@ def make_session(model_bytes: bytes, threads: int) -> ort.InferenceSession:
                                 providers=['CPUExecutionProvider'])
 
 
+def read_ema_scales(onnx_path: Path, width: int):
+    """Шкалы EMA для расширенного входа — из `*.meta.json` рядом с графом.
+
+    Сами коэффициенты вшиты в шаговый граф константами, в батчевом их нет,
+    поэтому трейнер кладёт их отдельным файлом (`export_batch_onnx`).
+    """
+    meta_path = onnx_path.with_suffix('.meta.json')
+    if not meta_path.exists():
+        raise ValueError(f'граф ждёт {width} признаков вместо {N_FEATURES}, '
+                         f'но рядом нет {meta_path.name} со шкалами EMA')
+    scales = [float(s) for s in json.loads(meta_path.read_text())['ema_scales']]
+    if N_FEATURES * (1 + len(scales)) != width:
+        raise ValueError(f'{meta_path.name}: {len(scales)} шкал не дают вход {width}')
+    return scales
+
+
 class BatchRunner:
     """Прогон сразу нескольких последовательностей целиком."""
 
@@ -102,10 +124,18 @@ class BatchRunner:
         feature_inputs = [i for i in inputs if i.name == 'features']
         if not feature_inputs:
             feature_inputs = [i for i in inputs if i.shape[-1] == N_FEATURES]
-        if len(feature_inputs) != 1 or feature_inputs[0].shape[-1] != N_FEATURES:
-            raise ValueError(f'ожидал вход `features` с {N_FEATURES} признаками, '
+        if len(feature_inputs) != 1 or int(feature_inputs[0].shape[-1]) % N_FEATURES:
+            raise ValueError(f'ожидал вход `features`, кратный {N_FEATURES} признакам, '
                              f'нашёл {[(i.name, i.shape) for i in inputs]}')
         self.features_name = feature_inputs[0].name
+        self.width = int(feature_inputs[0].shape[-1])
+        self.ema_scales = ()
+        if self.width != N_FEATURES:
+            self.ema_scales = read_ema_scales(onnx_path, self.width)
+            # Порядок операций тот же, что в графе: dev = (x − ema)·keep,
+            # ema' = x − dev. Побитово то же самое, что считает шаговый граф.
+            self.ema_keep = np.array([1.0 - 1.0 / s for s in self.ema_scales],
+                                     dtype=np.float32).reshape(1, -1, 1)
         # Остальные входы — начальные скрытые состояния [num_directions, batch, hidden].
         self.hidden_specs = [(i.name, int(i.shape[0]), int(i.shape[2]))
                              for i in inputs if i.name != self.features_name]
@@ -116,9 +146,25 @@ class BatchRunner:
                              f'нашёл {[o.name for o in outputs]}')
         self.prediction_name = prediction_outputs[0].name
 
+    def augment(self, features: np.ndarray) -> np.ndarray:
+        """(B, T, 112) -> (B, T, 112 + 112·шкал): сырые признаки и отклонения."""
+        batch, steps, _ = features.shape
+        scales = len(self.ema_scales)
+        wide = np.empty((batch, steps, 1 + scales, N_FEATURES), dtype=np.float32)
+        wide[:, :, 0] = features
+        ema = np.zeros((batch, scales, N_FEATURES), dtype=np.float32)
+        for step in range(steps):
+            row = features[:, step:step + 1]
+            deviation = (row - ema) * self.ema_keep
+            ema = row - deviation
+            wide[:, step, 1:] = deviation
+        return wide.reshape(batch, steps, -1)
+
     def run(self, features: np.ndarray) -> np.ndarray:
         """(B, T, 112) float32 -> (B, T, 2) float32."""
         batch = features.shape[0]
+        if self.ema_scales:
+            features = self.augment(features)
         feeds = {self.features_name: features}
         for name, directions, hidden in self.hidden_specs:
             feeds[name] = np.zeros((directions, batch, hidden), dtype=np.float32)

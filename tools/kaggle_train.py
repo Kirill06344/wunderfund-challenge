@@ -104,6 +104,7 @@ def main():
             '--epochs', str(args.epochs), '--batch', str(args.batch),
             '--chunk', str(args.chunk), '--lr', str(args.lr),
             '--holdout', str(args.holdout), '--seed', str(args.seed),
+            '--require-gpu',
         ] + shlex.split(args.extra)
         build_kernel(folder, args.user, args.slug, args.data_slug, train_args)
         print(run('kernels', 'push', '-p', str(folder)))
