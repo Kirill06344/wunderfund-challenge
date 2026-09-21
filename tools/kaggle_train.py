@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -85,6 +86,8 @@ def main():
     parser.add_argument('--lr', type=float, default=2e-3)
     parser.add_argument('--holdout', type=int, default=20)
     parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--extra', default='',
+                        help='ключи train_gru.py как есть, напр. "--standardize --ema 0.999"')
     parser.add_argument('--poll', type=int, default=30)
     parser.add_argument('--timeout-minutes', type=int, default=90)
     parser.add_argument('--fetch-only', action='store_true', help='только забрать результат')
@@ -101,7 +104,7 @@ def main():
             '--epochs', str(args.epochs), '--batch', str(args.batch),
             '--chunk', str(args.chunk), '--lr', str(args.lr),
             '--holdout', str(args.holdout), '--seed', str(args.seed),
-        ]
+        ] + shlex.split(args.extra)
         build_kernel(folder, args.user, args.slug, args.data_slug, train_args)
         print(run('kernels', 'push', '-p', str(folder)))
         time.sleep(10)  # статус появляется не мгновенно

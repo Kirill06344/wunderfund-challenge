@@ -2,7 +2,7 @@
 # Собрать кандидата, прогнать все обязательные проверки и упаковать архив.
 #
 #   scripts/04_candidate.sh wnn-gru-2000 best
-#                           ^slug        ^best (по умолчанию) или last
+#                           ^slug        ^best (по умолчанию), last или ema
 #
 # Латентность меряется вместе с baseline в одном сеансе: абсолютные мкс/строку
 # зависят от такта процессора, сравнивать можно только отношение (RESULTS.md §3).
@@ -10,12 +10,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="$ROOT/.venv/bin/python"
 
-SLUG="${1:?scripts/04_candidate.sh <slug> [best|last]}"
+SLUG="${1:?scripts/04_candidate.sh <slug> [best|last|ema]}"
 WHICH="${2:-best}"
 case "$WHICH" in
     best) SRC="model.onnx" ;;
     last) SRC="model_last.onnx" ;;
-    *) echo "второй аргумент: best или last" >&2; exit 1 ;;
+    ema)  SRC="model_ema.onnx" ;;
+    *) echo "второй аргумент: best, last или ema" >&2; exit 1 ;;
 esac
 
 MODEL="$ROOT/runs/$SLUG/model/$SRC"

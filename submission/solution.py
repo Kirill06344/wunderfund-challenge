@@ -1,7 +1,14 @@
-"""Наше решение: stateful GRU-128x2 в ONNX, инференс на 1 vCPU.
+"""Наше решение: stateful рекуррентный ONNX-граф, инференс на 1 vCPU.
 
-Отличается от baseline только файлом весов: контракт, глушение потоков и
-настройки ORT те же — они уже измерены (32.6 мкс/строку) и проверены сабмитом.
+Контракт и глушение потоков — как в baseline. Отличие одно и оно в способе
+вызова: вместо `session.run(dict, ...)` на каждой строке используется
+`run_with_iobinding` с буферами, привязанными один раз в конструкторе.
+Граф тот же, результат побитово тот же, но 6.4 мкс/строку из 25.8 уходили
+на аллокацию тензоров и разбор словаря при каждом из 39.4M вызовов.
+
+Раскладка состояний читается из самого графа, поэтому файл не зависит от
+числа слоёв и ширины GRU: `model.onnx` может быть любым, лишь бы входы звались
+`features`/`hidden_*`, а выходы — `prediction`/`next_hidden_*`.
 """
 from pathlib import Path
 import os
@@ -15,6 +22,8 @@ os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 
 import numpy as np
 import onnxruntime as ort
+
+N_FEATURES = 112
 
 
 class PredictionModel:
@@ -32,10 +41,33 @@ class PredictionModel:
             sess_options=options,
             providers=["CPUExecutionProvider"],
         )
+
+        # Буферы живут всё время работы; ORT пишет и читает прямо в их память.
+        self.features = np.zeros((1, 1, N_FEATURES), dtype=np.float32)
+        self.prediction = np.zeros((1, 1, 2), dtype=np.float32)
+        self.state_in, self.state_out = [], []
+        binding = self.session.io_binding()
+        bind_in = binding.bind_input
+        bind_out = binding.bind_output
+        bind_in("features", "cpu", 0, np.float32,
+                self.features.shape, self.features.ctypes.data)
+        for spec in self.session.get_inputs():
+            if spec.name == "features":
+                continue
+            incoming = np.zeros(tuple(spec.shape), dtype=np.float32)
+            outgoing = np.zeros(tuple(spec.shape), dtype=np.float32)
+            bind_in(spec.name, "cpu", 0, np.float32, incoming.shape, incoming.ctypes.data)
+            bind_out("next_" + spec.name, "cpu", 0, np.float32,
+                     outgoing.shape, outgoing.ctypes.data)
+            self.state_in.append(incoming)
+            self.state_out.append(outgoing)
+        bind_out("prediction", "cpu", 0, np.float32,
+                 self.prediction.shape, self.prediction.ctypes.data)
+        self.binding = binding
+        self.run_options = ort.RunOptions()
+
         self.current_seq_ix = None
         self.previous_step = None
-        self.hidden_0 = np.zeros((1, 1, 128), dtype=np.float32)
-        self.hidden_1 = np.zeros((1, 1, 128), dtype=np.float32)
 
     def predict(self, data_point):
         seq_ix = int(data_point.seq_ix)
@@ -45,26 +77,24 @@ class PredictionModel:
                 raise ValueError("a new sequence must start at step zero")
             self.current_seq_ix = seq_ix
             self.previous_step = None
-            self.hidden_0.fill(0.0)
-            self.hidden_1.fill(0.0)
+            for buffer in self.state_in:
+                buffer.fill(0.0)
         if self.previous_step is not None and step != self.previous_step + 1:
             raise ValueError("rows must arrive in sequence order")
         self.previous_step = step
 
         state = np.asarray(data_point.state, dtype=np.float32)
-        if state.shape != (112,) or not np.isfinite(state).all():
+        if state.shape != (N_FEATURES,) or not np.isfinite(state).all():
             raise ValueError("expected 112 finite float32 features")
-        prediction, self.hidden_0, self.hidden_1 = self.session.run(
-            None,
-            {
-                "features": state.reshape(1, 1, 112),
-                "hidden_0": self.hidden_0,
-                "hidden_1": self.hidden_1,
-            },
-        )
+        self.features[0, 0] = state
+        self.session.run_with_iobinding(self.binding, self.run_options)
+        for incoming, outgoing in zip(self.state_in, self.state_out):
+            incoming[:] = outgoing
         if not data_point.need_prediction:
             return None
-        return np.asarray(prediction[0, 0], dtype=np.float32)
+        # Копия обязательна: буфер перезапишется на следующей строке, а скорер
+        # вправе сохранить ссылку на возвращённый массив.
+        return self.prediction[0, 0].copy()
 
 
 if __name__ == "__main__":

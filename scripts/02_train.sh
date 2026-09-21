@@ -4,6 +4,9 @@
 #   scripts/02_train.sh wnn-gru-2000 wnn-subset-2000 12 100
 #                       ^slug        ^датасет        ^эпох ^отложка
 #
+# Пятым аргументом — ключи тренера как есть:
+#   scripts/02_train.sh wnn-gru-norm wnn-subset-2000 12 100 "--standardize --ema 0.999"
+#
 # Отложку меньше 100 не ставить: на 20 последовательностях она соврала —
 # ставила худшую модель выше лучшей (docs/RESULTS.md).
 set -euo pipefail
@@ -14,9 +17,10 @@ SLUG="${1:?scripts/02_train.sh <slug> <data-slug> [эпох] [отложка]}"
 DATA="${2:?нужен slug датасета, напр. wnn-subset-2000}"
 EPOCHS="${3:-12}"
 HOLDOUT="${4:-100}"
+EXTRA="${5:-}"
 
 "$PY" "$ROOT/tools/kaggle_train.py" --slug "$SLUG" --data-slug "$DATA" \
-    --epochs "$EPOCHS" --batch 32 --holdout "$HOLDOUT" \
+    --epochs "$EPOCHS" --batch 32 --holdout "$HOLDOUT" --extra "$EXTRA" \
     --timeout-minutes 300 2>&1 | tee "$ROOT/runs/train_$SLUG.log"
 
 echo
