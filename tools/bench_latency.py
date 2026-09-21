@@ -25,6 +25,38 @@ TEST_ROWS = 1_970 * SEQUENCE_LENGTH  # 39_400_000
 TIME_LIMIT_S = 60 * 60
 
 
+def check_cpu_state(allow_throttled: bool) -> None:
+    """Отказаться мерить на сброшенной частоте.
+
+    На батарее governor опускает такт в разы (наблюдали 1.3 ГГц против 4.7),
+    и абсолютные мкс/строку становятся несравнимы с прежними замерами —
+    baseline на той же машине показывал то 32.6, то 50.0 мкс/строку.
+    Ошибка тихая и опасная: по ней принимается решение о 60-минутном лимите.
+    """
+    online = sorted(Path('/sys/class/power_supply').glob('*/online'))
+    on_ac = any(p.read_text().strip() == '1' for p in online) if online else True
+
+    freqs = [int(p.read_text()) for p in
+             sorted(Path('/sys/devices/system/cpu').glob('cpu*/cpufreq/scaling_cur_freq'))]
+    limit = Path('/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq')
+    top = int(limit.read_text()) if limit.exists() else 0
+    share = max(freqs) / top if freqs and top else 1.0
+
+    if on_ac and share > 0.6:
+        if freqs and top:
+            print(f'CPU: {max(freqs) / 1e6:.2f} ГГц из {top / 1e6:.2f}, от сети — замер валиден\n')
+        return
+
+    reason = 'ноутбук на батарее' if not on_ac else f'такт {share * 100:.0f}% от максимума'
+    message = (f'!!! {reason} — абсолютные мкс/строку будут несравнимы с прежними.\n'
+               f'    Подключить питание и повторить, либо мерить кандидата и baseline\n'
+               f'    подряд в одном сеансе и смотреть только на их отношение.\n'
+               f'    Принудительно: --allow-throttled')
+    if not allow_throttled:
+        raise SystemExit(message)
+    print(message + '\n    (продолжаю по --allow-throttled)\n')
+
+
 class NullModel:
     """Нижняя граница: стоимость самого цикла и DataPoint, без модели."""
 
@@ -76,7 +108,11 @@ def main() -> None:
     parser.add_argument('--dataset', default=str(ROOT / 'datasets' / 'valid.parquet'))
     parser.add_argument('--sequences', type=int, default=3,
                         help='сколько последовательностей замерять (плюс одна на прогрев)')
+    parser.add_argument('--allow-throttled', action='store_true',
+                        help='мерить даже на сброшенной частоте (числа несравнимы)')
     args = parser.parse_args()
+
+    check_cpu_state(args.allow_throttled)
 
     parquet = pq.ParquetFile(args.dataset)
     need = 1 + args.sequences

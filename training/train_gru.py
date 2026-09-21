@@ -200,6 +200,11 @@ def main(argv=None):
 
     rng = np.random.default_rng(args.seed)
     history = []
+    # Сохраняем и лучшую по отложке эпоху, и последнюю: OneCycle отжигает lr к
+    # нулю, поэтому последняя обычно и есть лучшая, но отложка всего из 20
+    # последовательностей шумит — выбор между ними делаем не здесь, а прогоном
+    # обеих на полном valid.
+    best_score, best_epoch, best_state = -float('inf'), 0, None
     started = time.perf_counter()
     for epoch in range(args.epochs):
         order = rng.permutation(len(train_x))
@@ -230,18 +235,37 @@ def main(argv=None):
         history.append({'epoch': epoch + 1, 'train_loss': running / max(1, seen),
                         'holdout_gwp': score, 'holdout_t0': sides[0], 'holdout_t1': sides[1],
                         'minutes': round(elapsed / 60, 2)})
+        if score > best_score:
+            best_score, best_epoch = score, epoch + 1
+            best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
         print(f'эпоха {epoch + 1}/{args.epochs}: loss {running / max(1, seen):.5f}, '
               f'отложка GWP {score:.4f} (t0 {sides[0]:.4f} / t1 {sides[1]:.4f}), '
               f'{elapsed / 60:.1f} мин', flush=True)
 
-    torch.save(model.state_dict(), out / 'model.pt')
-    export_onnx(model.cpu(), out / 'model.onnx', torch.device('cpu'))
+    minutes = round((time.perf_counter() - started) / 60, 2)
+    last_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+
+    torch.save(last_state, out / 'model_last.pt')
+    export_onnx(model.cpu(), out / 'model_last.onnx', torch.device('cpu'))
+    if best_state is not None and best_epoch != len(history):
+        model.load_state_dict(best_state)
+        torch.save(best_state, out / 'model.pt')
+        export_onnx(model.cpu(), out / 'model.onnx', torch.device('cpu'))
+    else:  # лучшая эпоха и есть последняя — второй файл был бы копией
+        torch.save(last_state, out / 'model.pt')
+        export_onnx(model.cpu(), out / 'model.onnx', torch.device('cpu'))
+
     (out / 'training_log.json').write_text(json.dumps({
         'args': vars(args), 'parameters': parameters, 'device': str(device),
+        'train_sequences': len(train_x), 'holdout_sequences': len(hold_x),
         'torch': torch.__version__, 'history': history,
-        'minutes': round((time.perf_counter() - started) / 60, 2),
+        'best_epoch': best_epoch, 'best_holdout_gwp': best_score,
+        'last_holdout_gwp': history[-1]['holdout_gwp'] if history else None,
+        'minutes': minutes,
     }, indent=2))
-    print(f'готово: {out}/model.onnx', flush=True)
+    print(f'лучшая эпоха {best_epoch} (отложка {best_score:.4f}), '
+          f'последняя {len(history)} (отложка {history[-1]["holdout_gwp"]:.4f})', flush=True)
+    print(f'готово: {out}/model.onnx (лучшая), {out}/model_last.onnx (последняя)', flush=True)
 
 
 if __name__ == '__main__':

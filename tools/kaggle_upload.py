@@ -72,9 +72,23 @@ def verify_private(dataset: str, slug: str) -> None:
     """
     import tempfile
 
-    with tempfile.TemporaryDirectory() as tmp:
-        run('datasets', 'metadata', '-p', tmp, dataset)
-        info = json.loads((Path(tmp) / 'dataset-metadata.json').read_text()).get('info', {})
+    # Сразу после заливки датасет ещё создаётся и metadata отвечает 403 —
+    # это не «не приватный», это «пока не готов». Повторяем, а не сдаёмся:
+    # непроверенная приватность недопустима.
+    info = {}
+    for attempt in range(40):  # 46 ГБ обрабатывались на стороне Kaggle >10 мин
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run([KAGGLE, 'datasets', 'metadata', '-p', tmp, dataset],
+                                    capture_output=True, text=True)
+            if result.returncode == 0:
+                info = json.loads((Path(tmp) / 'dataset-metadata.json').read_text()).get('info', {})
+                break
+        print(f'metadata ещё не отвечает (попытка {attempt + 1}/40), ждём 30 с', flush=True)
+        time.sleep(30)
+    else:
+        raise SystemExit(f'!!! не удалось проверить приватность {dataset} — '
+                         f'проверить вручную или удалить:\n'
+                         f'    .venv/bin/kaggle datasets delete {dataset}')
     private = info.get('isPrivate')
     if private is not True:
         raise SystemExit(

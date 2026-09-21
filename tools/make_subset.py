@@ -150,7 +150,7 @@ def main():
     manifest = build(source, out, args.sequences, args.seed)
     verify(source, out, manifest)
     size = sum(f.stat().st_size for f in out.iterdir())
-    print(f'\n{out}: {size / 2**20:.0f} МБ, заливка ~{size / 4.4e6 / 60:.1f} мин при 4.4 МБ/с')
+    print(f'\n{out}: {size / 2**20:.0f} МБ, заливка ~{size / 10.8e6 / 60:.1f} мин при 10.8 МБ/с')
     for name in sorted(p.name for p in out.iterdir()):
         print(' ', name)
 
