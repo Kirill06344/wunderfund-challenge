@@ -96,10 +96,15 @@ class BatchRunner:
     def __init__(self, onnx_path: Path, threads: int):
         self.session = make_session(batchify(onnx_path), threads)
         inputs = self.session.get_inputs()
-        feature_inputs = [i for i in inputs if i.shape[-1] == N_FEATURES]
-        if len(feature_inputs) != 1:
-            raise ValueError(f'ожидал ровно один вход с {N_FEATURES} признаками, '
-                             f'нашёл {[i.name for i in inputs]}')
+        # Вход признаков ищем по имени, а не по ширине: при hidden == 112
+        # скрытые состояния неотличимы от признаков по форме, и поиск по
+        # размерности молча ломался на GRU-112x3.
+        feature_inputs = [i for i in inputs if i.name == 'features']
+        if not feature_inputs:
+            feature_inputs = [i for i in inputs if i.shape[-1] == N_FEATURES]
+        if len(feature_inputs) != 1 or feature_inputs[0].shape[-1] != N_FEATURES:
+            raise ValueError(f'ожидал вход `features` с {N_FEATURES} признаками, '
+                             f'нашёл {[(i.name, i.shape) for i in inputs]}')
         self.features_name = feature_inputs[0].name
         # Остальные входы — начальные скрытые состояния [num_directions, batch, hidden].
         self.hidden_specs = [(i.name, int(i.shape[0]), int(i.shape[2]))

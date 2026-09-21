@@ -40,6 +40,18 @@
 `runs/<slug>/model/`. Смотреть вживую — https://www.kaggle.com/badzhik/code
 (вкладка Logs). Если связь оборвалась, забрать готовое: `--fetch-only`.
 
+**Одновременно Kaggle держит только два батчевых GPU-ядра.** Третий push
+отвечает `Maximum batch GPU session count of 2 reached`, после чего
+`kaggle kernels status` отдаёт 404 — выглядит как падение ядра, хотя ядро
+просто не создалось. Два параллельных прогона идут с полной скоростью
+(10.1 и 10.6 мин против 13.5 у одиночного), так что два — рабочий режим.
+
+Ключи тренера передаются как есть через `--extra`:
+
+    .venv/bin/python tools/kaggle_train.py --slug wnn-gru-2000-h144 \
+        --data-slug wnn-subset-2000 --epochs 12 --holdout 100 \
+        --extra '--hidden 144 --chrono-init 1000'
+
 На выходе `model.onnx` (лучшая эпоха по отложке) и `model_last.onnx`
 (последняя). Считать надо обе: отложка шумит.
 

@@ -26,6 +26,13 @@
 `--ema` ведёт экспоненциальное среднее весов и экспортирует его отдельно:
 усреднение снижает дисперсию, а на инференсе это та же одна модель.
 
+`--chrono-init` задаёт смещения гейта обновления по log-равномерным таймскейлам
+(Tallec & Ollivier): часть юнитов с рождения помнит сотни шагов, а не единицы.
+Линейный зонд показал, что отклонения признаков от их EMA на горизонтах
+16–1024 дают +13% относительно к сырым признакам — значит длинная память
+в задаче есть, и вопрос в том, доучивается ли до неё GRU из обычного нуля.
+На инференсе это просто другие числа в тех же весах.
+
 Сиды фиксируются с первого запуска: верификация топ-8 требует воспроизводимого
 кода обучения.
 """
@@ -76,6 +83,21 @@ class GruStack(nn.Module):
     @property
     def gru_0(self):
         return self.grus[0]
+
+    def chrono_init(self, max_timescale: float, generator: torch.Generator):
+        """Смещения гейта обновления по log-равномерным таймскейлам.
+
+        В `nn.GRU` гейты идут в порядке (r, z, n) и `h_t = (1−z)·n + z·h_{t−1}`,
+        поэтому большое смещение z удерживает состояние: юнит с `b_z = log(T)`
+        помнит порядка T шагов. Обычная инициализация ставит все b_z около нуля,
+        то есть даёт всем юнитам сразу горизонт в единицы шагов.
+        """
+        with torch.no_grad():
+            for gru in self.grus:
+                size = gru.hidden_size
+                timescale = torch.rand(size, generator=generator) * np.log(max_timescale - 1)
+                gru.bias_hh_l0[size:2 * size] = timescale
+                gru.bias_ih_l0[size:2 * size] = 0.0
 
     def forward(self, features, *hiddens):
         out = features
@@ -303,6 +325,8 @@ def main(argv=None):
                         help='--standardize: шаг прореживания при счёте статистик')
     parser.add_argument('--ema', type=float, default=0.0,
                         help='коэффициент EMA весов, 0 — выключено (типично 0.999)')
+    parser.add_argument('--chrono-init', type=float, default=0.0,
+                        help='макс. таймскейл гейта обновления, 0 — обычная инициализация')
     args = parser.parse_args(argv)
 
     set_seeds(args.seed)
@@ -328,6 +352,10 @@ def main(argv=None):
 
     model = GruStack(hidden=args.hidden, layers=args.layers,
                      standardize=args.standardize).to(device)
+    if args.chrono_init > 0:
+        model.chrono_init(args.chrono_init, torch.Generator().manual_seed(args.seed))
+        model.to(device)
+        print(f'хроно-инициализация: таймскейлы до {args.chrono_init:.0f} шагов', flush=True)
     stats = None
     if args.standardize:
         started_stats = time.perf_counter()
