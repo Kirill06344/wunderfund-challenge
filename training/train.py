@@ -1,17 +1,20 @@
-"""Обучение GRU-128x2 под метрику Global Weighted Pearson.
+"""Обучение рекуррентной сети под метрику Global Weighted Pearson.
 
-Запускается и на Kaggle (GPU), и локально на CPU для смоук-теста:
+Запускается и на Kaggle (GPU), и локально на CPU для смоук-теста. Запускать
+модулем, а не файлом, — трейнер импортирует пакет `training.models`:
 
-    python training/train_gru.py --data data/subset_200 --out runs/gru_v1 \
+    python -m training.train --data data/subset_200 --out runs/gru_v1 \
         --epochs 1 --sequences 8 --steps-per-sequence 2000   # смоук, секунды
-    python training/train_gru.py --data /kaggle/input/wnn-subset-200 \
+    python -m training.train --data /kaggle/input/wnn-subset-200 \
         --out /kaggle/working/gru_v1 --epochs 8              # Kaggle
 
-Архитектура по умолчанию повторяет baseline (два однослойных GRU-128 +
-линейная голова); `--hidden`/`--layers` меняют ёмкость. Интерфейс графа всегда
-один: входы features/hidden_0…, выходы prediction/next_hidden_0…, — и
-`submission/solution.py` читает раскладку состояний из графа, так что работает
-с любой конфигурацией. Цена ёмкости в мкс/строку — только замером.
+`--arch` выбирает архитектуру из реестра `training/models/__init__.py`
+(`gru` по умолчанию — два однослойных GRU-128 плюс линейная голова, как
+baseline; `lstm` — та же схема на ячейках LSTM, у неё два состояния на слой),
+`--hidden`/`--layers` меняют ёмкость. Трейнер про архитектуру ничего не знает:
+имена и формы состояний он берёт из `state_names()`/`zero_state()`, а
+`submission/solution.py` читает раскладку прямо из графа. Цена архитектуры
+в мкс/строку — только замером.
 
 Лосс — взвешенный MSE с весами `w = |clip(y, -2, 2)|`, ровно теми, которыми
 метрика взвешивает корреляцию: строки с нулевым таргетом на скор не влияют.
@@ -21,7 +24,7 @@
 
 `--standardize` стандартизует вход по признакам: у сырых фич std гуляет от
 0.04 до 2.8, и GRU почти не видит узкие. На инференсе это бесплатно —
-аффинное преобразование вшивается в `gru_0.weight_ih` при экспорте.
+аффинное преобразование вшивается в веса первого слоя при экспорте.
 
 `--ema` ведёт экспоненциальное среднее весов и экспортирует его отдельно:
 усреднение снижает дисперсию, а на инференсе это та же одна модель.
@@ -34,6 +37,15 @@
 Экспортируется два графа из одних весов: `model.onnx` (шаговый, с EMA
 отдельным состоянием-входом — его и сабмитим) и `model_batch.onnx` для
 батчевого скорера, который принимает расширенный вход уже посчитанным.
+
+`--seq-weight` домножает вес строки на вес её последовательности: ранг по
+`std a6` среди обучающих последовательностей → вес 0.4…2.5. Метрика берёт
+только 9.4% строк, и распределены они по последовательностям крайне неровно:
+половину скора дают 25% последовательностей, а градиента они получают четверть
+(`corr(вес в лоссе, вес в метрике)` = +0.030). `std a6` коррелирует с логарифмом
+доли скоримых на +0.768 и поднимает это выравнивание до +0.660, забирая из
+скрытой маски ровно **одно** число (docs/RESULTS.md §6). Отложка не
+взвешивается: её кривая должна сравниваться с прошлыми прогонами.
 
 `--chrono-init` задаёт смещения гейта обновления по log-равномерным таймскейлам
 (Tallec & Ollivier): часть юнитов с рождения помнит сотни шагов, а не единицы.
@@ -61,124 +73,22 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from training.codehash import package_hash
+from training.models import ARCHITECTURES, N_FEATURES, N_TARGETS, build
+
 WARMUP = 99
-N_FEATURES = 112
-N_TARGETS = 2
 METRIC_CLIP = 2.0
 HIDDEN = 128
-
-
-class GruStack(nn.Module):
-    """Стек однослойных GRU со своими скрытыми состояниями + линейная голова.
-
-    Слои держим отдельными модулями (а не одним многослойным nn.GRU), чтобы
-    каждое состояние было своим входом и выходом графа: `solution.py` обязан
-    переносить их между строками сам.
-    """
-
-    def __init__(self, hidden: int = HIDDEN, layers: int = 2, standardize: bool = False,
-                 ema_scales: tuple = ()):
-        super().__init__()
-        self.hidden = hidden
-        self.ema_scales = tuple(float(s) for s in ema_scales)
-        width = N_FEATURES * (1 + len(self.ema_scales))
-        self.grus = nn.ModuleList(
-            nn.GRU(width if i == 0 else hidden, hidden, batch_first=True)
-            for i in range(layers))
-        self.reg_head = nn.Linear(hidden, N_TARGETS)
-        # Буферы, а не параметры: статистики фиксированы данными и не учатся.
-        # При экспорте они вшиваются в веса и из графа исчезают (fold_standardization).
-        self.standardize = standardize
-        self.register_buffer('feat_shift', torch.zeros(N_FEATURES))
-        self.register_buffer('feat_scale', torch.ones(N_FEATURES))
-        # `keep = 1 - alpha` по одному числу на шкалу, растянутое на 112 признаков:
-        # все шкалы живут одним тензором (B, T, 336), чтобы в шаговом графе было
-        # пять узлов на весь препроцессинг, а не по четыре на шкалу.
-        keep = torch.tensor([1.0 - 1.0 / s for s in self.ema_scales], dtype=torch.float32)
-        self.register_buffer('ema_keep', keep.repeat_interleave(N_FEATURES).view(1, 1, -1))
-
-    @property
-    def ema_width(self) -> int:
-        return N_FEATURES * len(self.ema_scales)
-
-    @property
-    def gru_0(self):
-        return self.grus[0]
-
-    def chrono_init(self, max_timescale: float, generator: torch.Generator):
-        """Смещения гейта обновления по log-равномерным таймскейлам.
-
-        В `nn.GRU` гейты идут в порядке (r, z, n) и `h_t = (1−z)·n + z·h_{t−1}`,
-        поэтому большое смещение z удерживает состояние: юнит с `b_z = log(T)`
-        помнит порядка T шагов. Обычная инициализация ставит все b_z около нуля,
-        то есть даёт всем юнитам сразу горизонт в единицы шагов.
-        """
-        with torch.no_grad():
-            for gru in self.grus:
-                size = gru.hidden_size
-                timescale = torch.rand(size, generator=generator) * np.log(max_timescale - 1)
-                gru.bias_hh_l0[size:2 * size] = timescale
-                gru.bias_ih_l0[size:2 * size] = 0.0
-
-    def augment(self, features, ema):
-        """Вход 112 → 448: сырые признаки плюс отклонения от EMA трёх горизонтов.
-
-        `ema` — состояние (B, 1, 336), продолжается между чанками и между
-        строками на инференсе, обнуляется на старте последовательности.
-        Отклонение берётся от EMA *после* обновления: `dev = (x − ema)·keep`,
-        `ema' = x − dev`. Это та же рекурсия `ema' = ema + alpha·(x − ema)`,
-        но на два узла графа короче.
-
-        При T = 1 (экспорт и инференс) считается прямо по формуле; при T > 1
-        (обучение) — сканом Хиллиса–Стила за log2(T) векторных операций:
-        рекурсия линейная с постоянным коэффициентом, поэтому её можно
-        развернуть параллельно. Пошаговый цикл на GPU стоил бы 512 запусков
-        ядра на чанк. Расхождение со строгим циклом проверяет `check_ema_scan`.
-        """
-        keep = self.ema_keep
-        wide = torch.cat([features] * len(self.ema_scales), -1)
-        steps = features.shape[1]
-        if steps == 1:
-            deviation = (wide - ema) * keep
-            outgoing = wide - deviation
-        else:
-            running = (1.0 - keep) * wide
-            span = 1
-            while span < steps:
-                running = torch.cat([running[:, :span],
-                                     running[:, span:] + keep.pow(span) * running[:, :steps - span]], 1)
-                span *= 2
-            decay = torch.arange(1, steps + 1, device=features.device,
-                                 dtype=features.dtype).view(1, steps, 1)
-            running = running + ema * keep.pow(decay)
-            deviation = wide - running
-            outgoing = running[:, -1:]
-        return torch.cat([features, deviation], -1), outgoing
-
-    def forward(self, features, *states):
-        out = features
-        if self.standardize:
-            out = (out - self.feat_shift) * self.feat_scale
-        trailing = []
-        if self.ema_scales:
-            out, next_ema = self.augment(out, states[len(self.grus)])
-            trailing.append(next_ema)
-        outgoing = []
-        for gru, incoming in zip(self.grus, states[:len(self.grus)]):
-            out, nxt = gru(out, incoming)
-            outgoing.append(nxt)
-        # Порядок выходов повторяет порядок входов (скрытые, затем EMA), поэтому
-        # `prediction, *states = model(x, *states)` переносит состояния между
-        # чанками, не разбираясь, что там внутри.
-        return (self.reg_head(out), *outgoing, *trailing)
-
-    def zero_state(self, batch: int, device):
-        states = [torch.zeros((1, batch, self.hidden), device=device) for _ in self.grus]
-        if self.ema_scales:
-            # Батч по нулевой оси, а не по первой, как у GRU: так в шаговом графе
-            # не появляется ни одного Transpose, а каждый узел там стоит ~0.65 мкс.
-            states.append(torch.zeros((batch, 1, self.ema_width), device=device))
-        return tuple(states)
+# `a6` в FEATURE_COLUMNS: 104 — это a0, значит 110 — a6. Сверяется на старте
+# с `feature_columns` из manifest.json подвыборки, если он рядом.
+A6_INDEX = 110
+A6_NAME = 'a6'
+# Границы веса последовательности. Не подобраны под маску: геометрическое
+# среднее sqrt(0.4 * 2.5) == 1, то есть перевеска центрирована. Это
+# единственная степень свободы во всём правиле, и она фиксирована здесь,
+# а не вынесена в ключ — тем и держится «одно число из маски».
+SEQ_WEIGHT_LOW = 0.4
+SEQ_WEIGHT_HIGH = 2.5
 
 
 def weighted_mse(prediction, target, weight):
@@ -234,10 +144,47 @@ def feature_statistics(features, stride: int, limit: int = 400):
     return mean.astype(np.float32), scale.astype(np.float32), seen
 
 
-def fold_standardization(model):
-    """Вшить `(x - shift) * scale` в веса первого GRU — точно, без остатка.
+def sequence_weights(features, index: int = A6_INDEX,
+                     low: float = SEQ_WEIGHT_LOW, high: float = SEQ_WEIGHT_HIGH):
+    """Вес каждой обучающей последовательности по её волатильности.
 
-    GRU видит вход только как `W_ih @ x + b_ih`, поэтому
+    `std a6` по шагам от 99-го (warm-up не скорится) → ранг среди
+    последовательностей → вес от `low` до `high` лог-линейно по рангу.
+
+    Ранг, а не сама величина: он свободен от масштаба, поэтому правило,
+    выбранное на valid, переносится на train без калибровки — на train маски
+    нет и подгонять там нечего. Лог-линейная сетка даёт геометрическое среднее
+    ровно `sqrt(low * high)` = 1; арифметическое 1.15, но лоссу это безразлично:
+    `weighted_mse` делит на сумму весов, так что и масштаб градиента, и порог
+    `clip_grad_norm_` остаются теми же, что в прошлых прогонах.
+    """
+    count = len(features)
+    volatility = np.empty(count, dtype=np.float64)
+    for i in range(count):  # по одной: колонка из mmap всё равно тянет её блок
+        volatility[i] = np.asarray(features[i, WARMUP:, index], dtype=np.float32).std()
+    order = np.argsort(volatility, kind='stable')
+    rank = np.empty(count, dtype=np.float64)
+    rank[order] = np.arange(count) / max(1, count - 1)
+    return low * (high / low) ** rank, volatility
+
+
+def check_a6_index(data: Path) -> None:
+    """Сверить A6_INDEX с порядком колонок, которым собрана подвыборка."""
+    manifest = data / 'manifest.json'
+    if not manifest.exists():
+        print(f'! рядом с данными нет manifest.json: индекс a6 = {A6_INDEX} не сверен',
+              flush=True)
+        return
+    columns = json.loads(manifest.read_text()).get('feature_columns') or []
+    if len(columns) != N_FEATURES or columns[A6_INDEX] != A6_NAME:
+        raise SystemExit(f'manifest.json: под индексом {A6_INDEX} не {A6_NAME}, '
+                         f'а {columns[A6_INDEX] if len(columns) > A6_INDEX else "ничего"}')
+
+
+def fold_standardization(model):
+    """Вшить `(x - shift) * scale` в веса первого слоя — точно, без остатка.
+
+    Рекуррентный слой видит вход только как `W_ih @ x + b_ih`, поэтому
     `W_ih @ ((x - m) * s) + b_ih == (W_ih * s) @ x + (b_ih - W_ih @ (m * s))`.
     После свёртки граф ONNX совпадает с baseline по числу операций, и
     измеренный бюджет 32.6 мкс/строку остаётся в силе.
@@ -246,8 +193,8 @@ def fold_standardization(model):
         return model
     folded = copy.deepcopy(model)
     with torch.no_grad():
-        weight = folded.gru_0.weight_ih_l0
-        bias = folded.gru_0.bias_ih_l0
+        weight = folded.first_linear.weight_ih_l0
+        bias = folded.first_linear.bias_ih_l0
         shift, scale = folded.feat_shift, folded.feat_scale
         bias -= weight @ (shift * scale)
         weight *= scale
@@ -367,7 +314,7 @@ class AugmentedInput(nn.Module):
     """Тот же стек, но расширенный вход приходит снаружи — для батчевого скорера.
 
     Батчевый прогон разворачивает 20 000 шагов внутри одной операции ORT, и
-    EMA-состояния в таком графе быть не может: рекуррентен там только GRU.
+    EMA-состояния в таком графе быть не может: рекуррентен там только сам слой.
     Поэтому отклонения считает `tools/score_batch.py` по всей последовательности
     сразу, той же формулой и в том же порядке операций, что шаговый граф.
     """
@@ -376,13 +323,9 @@ class AugmentedInput(nn.Module):
         super().__init__()
         self.stack = stack
 
-    def forward(self, features, *hiddens):
-        out = features
-        outgoing = []
-        for gru, incoming in zip(self.stack.grus, hiddens):
-            out, nxt = gru(out, incoming)
-            outgoing.append(nxt)
-        return (self.stack.reg_head(out), *outgoing)
+    def forward(self, features, *states):
+        prediction, outgoing = self.stack.forward_net(features, states)
+        return (prediction, *outgoing)
 
 
 def prepare_export(model, device):
@@ -402,13 +345,10 @@ def export_onnx(model, path: Path, device):
     `submission/solution.py` подхватывает его сам, раскладку он читает из графа.
     """
     folded = prepare_export(model, device)
-    layers = len(folded.grus)
-    dummy = [torch.zeros(1, 1, N_FEATURES, device=device),
-             *(torch.zeros(1, 1, folded.hidden, device=device) for _ in range(layers))]
-    names = [f'hidden_{i}' for i in range(layers)]
-    if folded.ema_scales:
-        dummy.append(torch.zeros(1, 1, folded.ema_width, device=device))
-        names.append('ema')
+    # Формы и имена — из контракта архитектуры. `zero_state(1, …)` даёт ровно
+    # те тензоры, что ждёт шаговый граф, включая EMA-хвост, если он есть.
+    names = list(folded.state_names())
+    dummy = [torch.zeros(1, 1, N_FEATURES, device=device), *folded.zero_state(1, device)]
     torch.onnx.export(
         folded, tuple(dummy), str(path), opset_version=17,
         input_names=['features', *names],
@@ -427,10 +367,12 @@ def export_batch_onnx(model, path: Path, device):
     folded = prepare_export(model, device)
     wrapper = AugmentedInput(folded).eval()
     width = N_FEATURES + folded.ema_width
-    layers = len(folded.grus)
+    # Только состояния сети: EMA-вход батчевому графу не нужен, отклонения
+    # ему считают заранее по всей последовательности.
+    keep = folded.n_net_states
+    names = list(folded.state_names())[:keep]
     dummy = (torch.zeros(1, 1, width, device=device),
-             *(torch.zeros(1, 1, folded.hidden, device=device) for _ in range(layers)))
-    names = [f'hidden_{i}' for i in range(layers)]
+             *folded.zero_state(1, device)[:keep])
     torch.onnx.export(
         wrapper, dummy, str(path), opset_version=17,
         input_names=['features', *names],
@@ -456,8 +398,17 @@ def main(argv=None):
     parser.add_argument('--sequences', type=int, default=0, help='0 = все (для смоук-теста)')
     parser.add_argument('--steps-per-sequence', type=int, default=0, help='0 = все 20000')
     parser.add_argument('--seed', type=int, default=1)
-    parser.add_argument('--hidden', type=int, default=HIDDEN, help='ширина GRU')
-    parser.add_argument('--layers', type=int, default=2, help='число слоёв GRU')
+    parser.add_argument('--arch', choices=ARCHITECTURES, default='gru',
+                        help='архитектура из реестра training/models')
+    parser.add_argument('--hidden', type=int, default=HIDDEN, help='ширина слоя')
+    parser.add_argument('--layers', type=int, default=2, help='число рекуррентных слоёв')
+    parser.add_argument('--state-dim', type=int, default=384,
+                        help='ssm: каналов диагональной памяти (цена O(d) на шаг)')
+    parser.add_argument('--memory-out', type=int, default=64,
+                        help='ssm: сколько каналов памяти подмешивается ко входу')
+    parser.add_argument('--head-hidden', type=int, default=0,
+                        help='своя нелинейная голова на каждый таргет шириной N '
+                             '(0 — общая Linear(hidden, 2), как сейчас)')
     parser.add_argument('--loss', choices=('wmse', 'corr'), default='wmse',
                         help='wmse — взвешенный MSE, corr — сама метрика')
     parser.add_argument('--scale-cap', type=float, default=0.8,
@@ -471,18 +422,38 @@ def main(argv=None):
     parser.add_argument('--ema-scales', default='',
                         help='горизонты EMA через запятую, напр. 16,128,1024; '
                              'вход графа растёт до 112*(1+число шкал)')
+    parser.add_argument('--aux-horizons', default='',
+                        help='через запятую: учить заодно предсказывать y[t+k], '
+                             'головы в граф не попадают')
+    parser.add_argument('--aux-weight', type=float, default=0.3,
+                        help='вес вспомогательного лосса относительно основного')
+    parser.add_argument('--input-noise', type=float, default=0.0,
+                        help='шум на входе при обучении, в долях std каждой колонки')
+    parser.add_argument('--seq-weight', action='store_true',
+                        help='домножать вес строки на вес последовательности '
+                             f'(ранг std a6 -> {SEQ_WEIGHT_LOW}...{SEQ_WEIGHT_HIGH})')
     parser.add_argument('--ema', type=float, default=0.0,
                         help='коэффициент EMA весов, 0 — выключено (типично 0.999)')
     parser.add_argument('--chrono-init', type=float, default=0.0,
                         help='макс. таймскейл гейта обновления, 0 — обычная инициализация')
     parser.add_argument('--require-gpu', action='store_true',
                         help='падать, если CUDA недоступна (ставит kaggle_train.py)')
+    parser.add_argument('--expect-code-hash', default='',
+                        help='падать, если пакет не той версии (ставит kaggle_train.py)')
     args = parser.parse_args(argv)
 
     ema_scales = tuple(float(s) for s in args.ema_scales.replace(',', ' ').split())
     if ema_scales and args.standardize:
         raise SystemExit('--standardize и --ema-scales вместе не поддержаны: '
                          'свёртка статистик в веса рассчитана на вход из 112 признаков')
+
+    code_hash = package_hash(Path(__file__).resolve().parent)
+    if args.expect_code_hash and args.expect_code_hash != code_hash:
+        # Код едет на Kaggle отдельным датасетом, и его легко забыть обновить.
+        # Лучше упасть на первой секунде, чем обучить не ту версию и не узнать.
+        raise SystemExit(f'пакет training не той версии: ядро ждало '
+                         f'{args.expect_code_hash}, на диске {code_hash}')
+    print(f'хэш пакета training: {code_hash}', flush=True)
 
     set_seeds(args.seed)
     if args.require_gpu and not torch.cuda.is_available():
@@ -511,8 +482,24 @@ def main(argv=None):
     print(f'устройство: {device}, обучение {len(train_x)} послед. x {train_x.shape[1]} шагов, '
           f'отложка {len(hold_x)}', flush=True)
 
-    model = GruStack(hidden=args.hidden, layers=args.layers,
-                     standardize=args.standardize, ema_scales=ema_scales).to(device)
+    seq_weight = None
+    if args.seq_weight:
+        check_a6_index(data)
+        started_weights = time.perf_counter()
+        # Только по обучающей части: отложка не взвешивается, иначе её кривая
+        # перестанет сравниваться с прошлыми прогонами.
+        seq_weight, volatility = sequence_weights(train_x)
+        print(f'перевеска по std a6: std {volatility.min():.4f}…{volatility.max():.4f}, '
+              f'вес {seq_weight.min():.2f}…{seq_weight.max():.2f} '
+              f'(среднее {seq_weight.mean():.3f}, '
+              f'геом. {np.exp(np.log(seq_weight).mean()):.3f}), '
+              f'{time.perf_counter() - started_weights:.0f} с', flush=True)
+
+    extra = ({'state_dim': args.state_dim, 'memory_out': args.memory_out}
+             if args.arch.startswith('ssm') else {})
+    model = build(args.arch, hidden=args.hidden, layers=args.layers,
+                  standardize=args.standardize, ema_scales=ema_scales,
+                  head_hidden=args.head_hidden, **extra).to(device)
     scan_gap = None
     if ema_scales:
         scan_gap = check_ema_scan(model, device)
@@ -523,6 +510,22 @@ def main(argv=None):
         model.chrono_init(args.chrono_init, torch.Generator().manual_seed(args.seed))
         model.to(device)
         print(f'хроно-инициализация: таймскейлы до {args.chrono_init:.0f} шагов', flush=True)
+    horizons = tuple(int(h) for h in args.aux_horizons.split(',') if h.strip())
+    if horizons:
+        # После `build`, а не внутри: веса ствола при том же сиде выбираются
+        # из RNG ровно как в контроле, поэтому сравнение остаётся парным.
+        model.attach_aux(args.hidden, N_TARGETS * len(horizons))
+        model.to(device)
+        print(f'вспомогательные горизонты {list(horizons)}, вес {args.aux_weight}, '
+              f'{N_TARGETS * len(horizons)} выходов только в обучении', flush=True)
+    noise_sigma = None
+    if args.input_noise > 0:
+        mean, scale, rows = feature_statistics(train_x, args.stats_stride)
+        noise_sigma = torch.from_numpy(
+            (args.input_noise / scale).astype(np.float32)).to(device)
+        print(f'шум на входе: {args.input_noise} std колонки, сигма '
+              f'{float(noise_sigma.min()):.4f}…{float(noise_sigma.max()):.4f} '
+              f'по {rows} строкам', flush=True)
     stats = None
     if args.standardize:
         started_stats = time.perf_counter()
@@ -540,9 +543,16 @@ def main(argv=None):
     scheduler = torch.optim.lr_scheduler.OneCycleLR(
         optimizer, max_lr=args.lr, pct_start=0.15,
         total_steps=max(1, args.epochs * batches_per_epoch * chunks_per_batch))
+    print(f'архитектура: {args.arch}, ширина {args.hidden}, слоёв {args.layers}, '
+          f'состояний в графе {len(model.state_names())} '
+          f'({", ".join(model.state_names())})', flush=True)
     print(f'параметров: {parameters}', flush=True)
 
     rng = np.random.default_rng(args.seed)
+    # Отдельный генератор: шум не должен сдвигать выборку из общего потока,
+    # иначе прогон с шумом отличается от контроля ещё и порядком батчей.
+    noise_rng = (torch.Generator(device=device).manual_seed(args.seed)
+                 if args.input_noise > 0 else None)
     history = []
     # Сохраняем и лучшую по отложке эпоху, и последнюю: OneCycle отжигает lr к
     # нулю, поэтому последняя обычно и есть лучшая, но отложка всего из 20
@@ -559,19 +569,44 @@ def main(argv=None):
             index = np.sort(order[batch_start:batch_start + args.batch])
             x = torch.from_numpy(np.array(train_x[index], dtype=np.float32))
             y = torch.from_numpy(np.array(train_y[index], dtype=np.float32))
+            y_aux = None
+            if horizons:
+                # Хвост добивается нулями, а не последним значением: вес строки
+                # это |y|, поэтому нулевой таргет сам себя выключает из лосса.
+                y_aux = torch.cat([torch.cat([y[:, k:], torch.zeros_like(y[:, :k])], 1)
+                                   for k in horizons], -1)
+            batch_weight = None
+            if seq_weight is not None:
+                batch_weight = torch.from_numpy(
+                    seq_weight[index].astype(np.float32)).to(device).view(-1, 1, 1)
             hiddens = model.zero_state(x.shape[0], device)
             for at in range(0, x.shape[1], args.chunk):
                 piece = x[:, at:at + args.chunk].to(device)
+                if noise_rng is not None:
+                    piece = piece + noise_sigma * torch.randn(
+                        piece.shape, generator=noise_rng, device=device, dtype=piece.dtype)
                 label = torch.clamp(y[:, at:at + args.chunk].to(device), -METRIC_CLIP, METRIC_CLIP)
                 weight = label.abs()
                 if at < WARMUP:  # warm-up не скорится — и не учим на нём
                     weight[:, :WARMUP - at] = 0.0
+                if batch_weight is not None:
+                    weight = weight * batch_weight
                 prediction, *hiddens = model(piece, *hiddens)
                 if args.loss == 'corr':
                     loss = weighted_corr_loss(prediction, label, weight,
                                               args.scale_cap, args.scale_penalty)
                 else:
                     loss = weighted_mse(prediction, label, weight)
+                if horizons:
+                    aux_label = torch.clamp(y_aux[:, at:at + args.chunk].to(device),
+                                            -METRIC_CLIP, METRIC_CLIP)
+                    aux_weight = aux_label.abs()
+                    if at < WARMUP:
+                        aux_weight[:, :WARMUP - at] = 0.0
+                    if batch_weight is not None:
+                        aux_weight = aux_weight * batch_weight
+                    loss = loss + args.aux_weight * weighted_mse(
+                        model.last_aux, aux_label, aux_weight)
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -628,13 +663,20 @@ def main(argv=None):
     model.load_state_dict(last_state)
 
     (out / 'training_log.json').write_text(json.dumps({
-        'args': vars(args), 'parameters': parameters, 'device': str(device),
+        'args': vars(args), 'arch': args.arch, 'parameters': parameters,
+        'code_hash': code_hash, 'device': str(device),
         'train_sequences': len(train_x), 'holdout_sequences': len(hold_x),
         'torch': torch.__version__, 'history': history,
         'best_epoch': best_epoch, 'best_holdout_gwp': best_score,
         'last_holdout_gwp': history[-1]['holdout_gwp'] if history else None,
         'ema_holdout_gwp': ema_score, 'feature_stats': stats,
         'ema_scales': list(ema_scales), 'ema_scan_gap': scan_gap,
+        'seq_weight': None if seq_weight is None else {
+            'feature': A6_NAME, 'index': A6_INDEX,
+            'low': SEQ_WEIGHT_LOW, 'high': SEQ_WEIGHT_HIGH,
+            'mean': float(seq_weight.mean()),
+            'geometric_mean': float(np.exp(np.log(seq_weight).mean())),
+        },
         'minutes': minutes,
     }, indent=2))
     print(f'лучшая эпоха {best_epoch} (отложка {best_score:.4f}), '

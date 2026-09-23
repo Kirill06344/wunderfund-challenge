@@ -69,7 +69,8 @@ def main():
         batch_predictions = runner.run(np.stack([item[1] for item in read]))
         batch_seconds += time.perf_counter() - started
 
-        for (seq, features, targets, mask), batched in zip(read, batch_predictions):
+        # пятый элемент read_sequence — маска required-строк, здесь не нужна
+        for (seq, features, targets, mask, _), batched in zip(read, batch_predictions):
             rowwise = np.full((SEQUENCE_LENGTH, 2), np.nan, dtype=np.float32)
             started = time.perf_counter()
             for step in range(SEQUENCE_LENGTH):

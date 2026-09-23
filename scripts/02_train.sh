@@ -7,20 +7,29 @@
 # Пятым аргументом — ключи тренера как есть:
 #   scripts/02_train.sh wnn-gru-norm wnn-subset-2000 12 100 "--standardize --ema 0.999"
 #
+# Передаётся как `--extra=...`, а не `--extra ...`: argparse принимает значение,
+# начинающееся с `--`, только через знак равенства, иначе ловит его как ключ
+# и падает с «expected one argument» (на `--seq-weight` так и вышло 22.09).
+#
 # Отложку меньше 100 не ставить: на 20 последовательностях она соврала —
 # ставила худшую модель выше лучшей (docs/RESULTS.md).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="$ROOT/.venv/bin/python"
 
-SLUG="${1:?scripts/02_train.sh <slug> <data-slug> [эпох] [отложка]}"
+SLUG="${1:?scripts/02_train.sh <slug> <data-slug> [эпох] [отложка] [ключи] [сид]}"
 DATA="${2:?нужен slug датасета, напр. wnn-subset-2000}"
 EPOCHS="${3:-12}"
 HOLDOUT="${4:-100}"
 EXTRA="${5:-}"
+# Шестым аргументом — сид. Отдельно от EXTRA: через него сид попадал в ядро
+# вторым `--seed`, и в сгенерированном коде читалось `--seed 1 … --seed 2`.
+# argparse берёт последний, то есть работало, но на верификации топ-8 такую
+# строку пришлось бы объяснять. Теперь сид один.
+SEED="${6:-1}"
 
 "$PY" "$ROOT/tools/kaggle_train.py" --slug "$SLUG" --data-slug "$DATA" \
-    --epochs "$EPOCHS" --batch 32 --holdout "$HOLDOUT" --extra "$EXTRA" \
+    --epochs "$EPOCHS" --batch 32 --holdout "$HOLDOUT" --seed "$SEED" --extra="$EXTRA" \
     --timeout-minutes 300 2>&1 | tee "$ROOT/runs/train_$SLUG.log"
 
 echo

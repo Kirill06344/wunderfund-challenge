@@ -40,8 +40,11 @@ def main():
     slug = args.slug or f'wnn-{folder.name.replace("_", "-")}'
     dataset = f'{args.user}/{slug}'
 
+    # Название — строго из слага, а не из имени папки: иначе `--slug` уводит
+    # их врозь, и в веб-интерфейсе появляются датасеты с неразличимыми
+    # надписями (так завелись «wnn subset 2000» в двух экземплярах — 22.09).
     (folder / 'dataset-metadata.json').write_text(json.dumps({
-        'title': f'wnn {folder.name.replace("_", " ")}',
+        'title': slug.replace('-', ' '),
         'id': dataset,
         'licenses': [{'name': 'other'}],
     }, indent=2))

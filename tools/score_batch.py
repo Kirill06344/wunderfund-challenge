@@ -17,6 +17,15 @@
 Метрика считается ТОЛЬКО через `utils.GlobalAccumulator` — ровно как в
 построчном скорере, чтобы смена метрики подхватывалась сама.
 
+Считается она трижды: по скоримым строкам (`weighted_pearson` — это и есть
+метрика соревнования), по **всем** required-строкам (`required_*`) и по
+required-строкам **вне** маски (`unscored_*`). Последние два — сито против
+подгонки под видимую маску valid: маска теста скрыта, и модель, которая
+растёт на скоримых строках при падении на остальных required,
+специализировалась под valid. У `wnn-gru-full` это 0.671 на скоримых против
+0.469 на нескоримых (docs/RESULTS.md §6); `unscored_*` — та же величина,
+и она чувствительнее `required_*`, куда скоримые строки входят тоже.
+
     .venv/bin/python tools/score_batch.py --sequences 100
     .venv/bin/python tools/score_batch.py --onnx runs/my_model.onnx
 """
@@ -71,6 +80,22 @@ def batchify(onnx_path: Path) -> bytes:
     if risky:
         print(f'! в графе есть операции с зашитыми формами: {risky}; '
               f'сверьте результат с построчным скорером', file=sys.stderr)
+
+    # Состояние, которое не принадлежит ни одному op RNN, — это рекуррентность,
+    # развёрнутая в обычные узлы при T = 1. Сделать оси динамическими мало:
+    # `decay * state + u` на T > 1 посчитается поэлементно по всем шагам сразу
+    # и молча выдаст не рекурсию, а чепуху. Такой граф батчем гонять нельзя —
+    # нужен отдельный `*_batch.onnx`, которому память считают снаружи
+    # (как `model_batch.onnx` для отклонений от EMA), либо построчный скорер.
+    orphan = [v.name for v in graph.input
+              if len(v.type.tensor_type.shape.dim) == 3
+              and v.name != 'features' and v.name not in hidden_names]
+    if orphan:
+        raise ValueError(
+            f'состояния {orphan} не принадлежат ни одному op RNN: рекуррентность '
+            f'развёрнута в обычные узлы и батчем посчитается неверно. '
+            f'Гоните построчный tools/score_subset.py либо экспортируйте '
+            f'*_batch.onnx с памятью, посчитанной снаружи.')
 
     patched = []
     for value in list(graph.input) + list(graph.output):
@@ -178,7 +203,7 @@ def read_sequence(parquet: pq.ParquetFile, group: int):
     features = np.column_stack([table[c].to_numpy() for c in FEATURE_COLUMNS]).astype(np.float32)
     targets = np.column_stack([table[c].to_numpy() for c in TARGET_COLUMNS]).astype(np.float32)
     mask = table['is_scored'].to_numpy().astype(bool) & need
-    return seq, features, targets, mask
+    return seq, features, targets, mask, need
 
 
 def score(onnx_path: Path, validation: Path, sequences: int, batch: int,
@@ -197,6 +222,10 @@ def score(onnx_path: Path, validation: Path, sequences: int, batch: int,
 
     runner = BatchRunner(onnx_path, threads)
     accumulator = GlobalAccumulator()
+    # Второй аккумулятор по всем required-строкам — сито против подгонки
+    # под видимую маску; на скор соревнования он не влияет.
+    required_accumulator = GlobalAccumulator()
+    unscored_accumulator = GlobalAccumulator()
     seen = set()
     started = time.perf_counter()
 
@@ -205,7 +234,7 @@ def score(onnx_path: Path, validation: Path, sequences: int, batch: int,
         read = [read_sequence(parquet, group) for group in chunk]
         features = np.stack([item[1] for item in read])
         predictions = runner.run(features)
-        for (seq, _, targets, mask), prediction in zip(read, predictions):
+        for (seq, _, targets, mask, need), prediction in zip(read, predictions):
             if seq in seen:
                 raise ValueError('дубль seq_ix')
             seen.add(seq)
@@ -213,6 +242,8 @@ def score(onnx_path: Path, validation: Path, sequences: int, batch: int,
             block = np.full((SEQUENCE_LENGTH, 2), np.nan, dtype=np.float32)
             block[WARMUP:] = prediction[WARMUP:]
             accumulator.add(targets, block, mask)
+            required_accumulator.add(targets, block, need)
+            unscored_accumulator.add(targets, block, need & ~mask)
         if not quiet:
             done = chunk.stop - groups.start
             elapsed = time.perf_counter() - started
@@ -223,6 +254,10 @@ def score(onnx_path: Path, validation: Path, sequences: int, batch: int,
 
     elapsed = time.perf_counter() - started
     result = accumulator.result()
+    for prefix, extra in (('required', required_accumulator), ('unscored', unscored_accumulator)):
+        for key, value in extra.result().items():
+            if key in ('t0', 't1', 'weighted_pearson', 'selected_rows'):
+                result[f'{prefix}_{key}'] = value
     result['rows_seen'] = len(seen) * SEQUENCE_LENGTH
     result['predictions_required'] = len(seen) * (SEQUENCE_LENGTH - WARMUP)
     result['sequences'] = len(seen)

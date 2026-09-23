@@ -1,0 +1,34 @@
+"""Реестр архитектур.
+
+Добавить новую — значит написать наследника `StackBase` (контракт описан там)
+и вписать фабрику сюда. Ни трейнер, ни экспорт, ни скореры, ни `solution.py`
+о конкретных архитектурах не знают.
+"""
+from __future__ import annotations
+
+from .base import N_FEATURES, N_TARGETS, SplitHead, StackBase
+from .recurrent import CELLS, RecurrentStack
+from .ssm import SSMStack, diagonal_scan
+
+ARCHITECTURES = ('gru', 'lstm', 'ssm', 'ssm-lstm')
+
+
+def build(arch: str, hidden: int, layers: int, standardize: bool = False,
+          ema_scales: tuple = (), head_hidden: int = 0, **extra) -> StackBase:
+    """`extra` — ключи, специфичные для архитектуры (`state_dim`, `memory_out`…)."""
+    if arch in CELLS:
+        if extra:
+            raise ValueError(f'{arch} не принимает {sorted(extra)}')
+        return RecurrentStack(cell=arch, hidden=hidden, layers=layers,
+                              standardize=standardize, ema_scales=ema_scales,
+                              head_hidden=head_hidden)
+    if arch in ('ssm', 'ssm-lstm'):
+        return SSMStack(hidden=hidden, layers=layers,
+                        cell='lstm' if arch == 'ssm-lstm' else 'gru',
+                        standardize=standardize, ema_scales=ema_scales,
+                        head_hidden=head_hidden, **extra)
+    raise ValueError(f'неизвестная архитектура {arch!r}, есть {ARCHITECTURES}')
+
+
+__all__ = ['ARCHITECTURES', 'N_FEATURES', 'N_TARGETS', 'RecurrentStack',
+           'SSMStack', 'SplitHead', 'StackBase', 'build', 'diagonal_scan']
