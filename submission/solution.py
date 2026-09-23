@@ -1,22 +1,24 @@
 """Наше решение: stateful рекуррентный ONNX-граф, инференс на 1 vCPU.
 
-Контракт и глушение потоков — как в baseline. Отличий три, все в способе
-вызова, не в арифметике; прогнозы побитово те же, что у `session.run`:
+Контракт и глушение потоков — как в baseline. Вызов — `session.run`, и это
+**измеренное** решение, а не наследство: локально `run_with_iobinding` быстрее
+на треть (19.34 против 27.61 мкс/строку), но на сервере соревнования он стоит
+вдвое дороже за ту же локальную микросекунду — 1.65…1.95 минуты против
+0.83…0.94 у `session.run` (восемь сабмитов, RESULTS §3). Тот же граф
+`wnn-gru-full-seqw` прошёл за 40:37 через IOBinding и за 25:51 через
+`session.run` при побитово одинаковых прогнозах и одинаковом LB 0.6505.
 
-1. `run_with_iobinding` вместо `session.run(dict, ...)`: буферы привязаны
-   один раз в конструкторе, а не аллоцируются на каждой из 39.4M строк.
-   Это −6.4 мкс/строку из 32.7.
-2. Две привязки с обменом ролями буферов состояния: выход шага сразу является
-   входом следующего, копировать состояние между строками не нужно.
-3. Нет проверки `np.isfinite(state)`: она стоит 1.1 мкс/строку и ни от чего
-   не защищает — при нечисловом признаке и она, и метрика одинаково валят
-   прогон (`utils.GlobalAccumulator` сам требует конечных прогнозов).
-   Проверка формы остаётся: она ловит тихий бродкаст 112 признаков из одного.
+Отличие от baseline одно: нет проверки `np.isfinite(state)`. Она стоит
+1.1 мкс/строку и ни от чего не защищает — при нечисловом признаке прогон
+валится и с ней (`utils.GlobalAccumulator` сам требует конечных прогнозов).
+Проверка формы остаётся: она ловит тихий бродкаст 112 признаков из одного.
 
 Раскладка состояний читается из самого графа, поэтому файл не зависит от
 числа слоёв и ширины GRU: `model.onnx` может быть любым, лишь бы входы звались
 `features`/`hidden_*`, а выходы — `prediction`/`next_hidden_*`.
 """
+
+
 from pathlib import Path
 import os
 
@@ -49,32 +51,12 @@ class PredictionModel:
             providers=["CPUExecutionProvider"],
         )
 
-        # Буферы живут всё время работы; ORT пишет и читает прямо в их память.
         self.features = np.zeros((1, 1, N_FEATURES), dtype=np.float32)
-        self.prediction = np.zeros((1, 1, 2), dtype=np.float32)
         states = [spec for spec in self.session.get_inputs() if spec.name != "features"]
-        # Два набора буферов состояния и две привязки: в первой ORT читает
-        # набор 0 и пишет набор 1, во второй наоборот. Шаги идут через них
-        # по очереди, поэтому состояние никуда не копируется.
-        self.buffers = [[np.zeros(tuple(spec.shape), dtype=np.float32) for spec in states]
-                        for _ in range(2)]
-        self.bindings = []
-        for turn in range(2):
-            binding = self.session.io_binding()
-            binding.bind_input("features", "cpu", 0, np.float32,
-                               self.features.shape, self.features.ctypes.data)
-            binding.bind_output("prediction", "cpu", 0, np.float32,
-                                self.prediction.shape, self.prediction.ctypes.data)
-            for spec, incoming, outgoing in zip(states, self.buffers[turn],
-                                                self.buffers[1 - turn]):
-                binding.bind_input(spec.name, "cpu", 0, np.float32,
-                                   incoming.shape, incoming.ctypes.data)
-                binding.bind_output("next_" + spec.name, "cpu", 0, np.float32,
-                                    outgoing.shape, outgoing.ctypes.data)
-            self.bindings.append(binding)
-        self.turn = 0
-        self.run_options = ort.RunOptions()
-
+        self.state_names = [spec.name for spec in states]
+        self.output_names = ["prediction"] + ["next_" + name for name in self.state_names]
+        self.zero_states = [np.zeros(tuple(spec.shape), dtype=np.float32) for spec in states]
+        self.states = [buffer.copy() for buffer in self.zero_states]
         self.current_seq_ix = None
         self.previous_step = None
 
@@ -86,9 +68,7 @@ class PredictionModel:
                 raise ValueError("a new sequence must start at step zero")
             self.current_seq_ix = seq_ix
             self.previous_step = None
-            self.turn = 0
-            for buffer in self.buffers[0]:
-                buffer.fill(0.0)
+            self.states = [buffer.copy() for buffer in self.zero_states]
         if self.previous_step is not None and step != self.previous_step + 1:
             raise ValueError("rows must arrive in sequence order")
         self.previous_step = step
@@ -97,14 +77,13 @@ class PredictionModel:
         if state.shape != (N_FEATURES,):
             raise ValueError("expected 112 float32 features")
         self.features[0, 0] = state
-        turn = self.turn
-        self.session.run_with_iobinding(self.bindings[turn], self.run_options)
-        self.turn = 1 - turn
+        feeds = {"features": self.features}
+        feeds.update(zip(self.state_names, self.states))
+        outputs = self.session.run(self.output_names, feeds)
+        self.states = outputs[1:]
         if not data_point.need_prediction:
             return None
-        # Копия обязательна: буфер перезапишется на следующей строке, а скорер
-        # вправе сохранить ссылку на возвращённый массив.
-        return self.prediction[0, 0].copy()
+        return outputs[0][0, 0]
 
 
 if __name__ == "__main__":

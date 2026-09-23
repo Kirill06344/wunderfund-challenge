@@ -126,3 +126,64 @@
 | заливка | 1.5 мин | 13.4 мин | ~72 мин |
 | обучение, 12 эпох | ~1.5 мин | 13.5 мин | ~75 мин |
 | полный valid | 4 мин | 4 мин | 4 мин |
+
+
+## 8. Colab как вторая GPU-машина (для подвыборки)
+
+Готовый ноутбук — [`colab_screens.ipynb`](../colab_screens.ipynb) в корне:
+загрузить в Colab, включить GPU и прогнать ячейки сверху вниз. Ниже — то же
+самое словами, на случай если ноутбук устареет.
+
+Квота Kaggle — 30 GPU-ч в неделю со сбросом в субботу, и она единственная,
+где лежат данные полного train (49 ГБ). Colab берёт на себя подвыборку,
+чтобы квота Kaggle уходила только на полные прогоны.
+
+**Почему полный train на Colab не идёт.** `kaggle datasets download` сначала
+кладёт zip, потом распаковывает: пик 49 + 49 = 98 ГБ при 78 ГБ диска
+бесплатного Colab. Подвыборка 2000 — это 9.3 + 9.3 = 18.6 ГБ, влезает
+свободно. Заливать с домашней машины ничего не нужно: датасеты уже лежат
+приватными на Kaggle, Colab тянет их по API, и трафик квоту не расходует.
+
+⚠️ **Главное правило: контроль и проверяемая рука гоняются на одной
+платформе.** Версия torch и модель GPU различаются (на Kaggle 2.10.0+cu128),
+а значит веса при том же сиде получаются другие. Числа с Colab **нельзя**
+сравнивать с контролями, посчитанными на Kaggle, — контроль надо повторить
+там же. Это две дешёвые ячейки, и без них сравнение не читается.
+
+Ячейки (по одной на шаг):
+
+    # 1. железо и версии — пишем в отчёт вместе с результатом
+    !nvidia-smi -L
+    import torch; print(torch.__version__, torch.cuda.get_device_name(0))
+
+    # 2. доступ к Kaggle: залить свой ~/.kaggle/access_token (или kaggle.json)
+    from google.colab import files; files.upload()
+    !mkdir -p ~/.kaggle && mv -f access_token kaggle.json ~/.kaggle/ 2>/dev/null; \
+     chmod 600 ~/.kaggle/* ; pip -q install kaggle onnx ; kaggle datasets list --mine | head -3
+    # onnx обязателен: torch.onnx.export падает без него на последнем шаге прогона
+
+    # 3. данные и код (≈10 ГБ, несколько минут)
+    !kaggle datasets download -d badzhik/wnn-subset-2000b -p /content/dl --unzip -q
+    !kaggle datasets download -d badzhik/wnn-code -p /content/code --unzip -q
+    import zipfile, pathlib
+    z = pathlib.Path('/content/code/training.zip')
+    if z.exists(): zipfile.ZipFile(z).extractall('/content/code')
+    !ls /content/dl /content/code
+
+    # 4. сверка версии кода — должна совпасть с локальной
+    import sys; sys.path.insert(0, '/content/code')
+    from pathlib import Path
+    from training.codehash import package_hash
+    print(package_hash(Path('/content/code/training')))
+
+    # 5. прогон (12–15 мин на подвыборке 2000)
+    !cd /content/code && python -m training.train --data /content/dl \
+        --out /content/out/SLUG --epochs 12 --batch 32 --holdout 100 --lr 0.002 \
+        --seed 1 --seq-weight --require-gpu --expect-code-hash ХЭШ
+
+    # 6. забрать результат (модель ~750 КБ)
+    !cd /content/out && zip -qr SLUG.zip SLUG
+    from google.colab import files; files.download('/content/out/SLUG.zip')
+
+Распаковывать скачанное в `runs/<slug>/model/`, дальше как обычно —
+`scripts/03_validate.sh <slug>`.

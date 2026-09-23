@@ -26,6 +26,25 @@ MODEL="$ROOT/runs/$SLUG/model/$SRC"
 BATCH="${MODEL%.onnx}_batch.onnx"
 [ -f "$BATCH" ] || BATCH="$MODEL"
 
+# Объём весов печатаем, но по нему больше НЕ отказываем. Прежнее правило
+# «≥1 МБ → вдвое дольше» выведено из сравнения 26:37 у графа 770 КБ с 48:16
+# у графа 1038 КБ — но первый шёл через `session.run`, а второй через
+# IOBinding, и 23.09 выяснилось, что дело было в вызове: тот же граф
+# `full-seqw` прошёл 40:37 через IOBinding и 25:51 через `session.run`.
+# В кластере IOBinding самый тяжёлый граф как раз самый дешёвый на мкс
+# (1.65 против 1.95), то есть стены по весу в данных нет (RESULTS §3).
+SIZE=$(stat -c%s "$MODEL")
+echo "вес графа: $SIZE байт ($((SIZE / 1024)) КБ)"
+
+# Сито теперь по такту, а не по весу: сервер стоит 0.83…0.94 минуты на каждую
+# локальную мкс/строку (пять сабмитов через `session.run`). По худшему из пяти
+# 60 минут лимита — это 64 мкс/строку впритык. Отказ ставим на 57 (запас 11%,
+# ~54 мин), предупреждение на 48 (~45 мин): цена ошибки в одну сторону — слот
+# сабмита из пяти дневных, в другую — потерянный кандидат, и пара `h96`
+# (53.1 мкс, ~50 мин) обязана проходить с предупреждением, а не отказом.
+LIMIT_US=57
+WARN_US=48
+
 CAND="$ROOT/runs/candidate_$SLUG"
 ZIP="$ROOT/runs/submission_$SLUG.zip"
 rm -rf "$CAND" "$ZIP"
@@ -43,8 +62,17 @@ echo
 echo "=== 2/4 латентность: baseline и кандидат в одном сеансе ==="
 taskset -c 0 "$PY" "$ROOT/tools/bench_latency.py" \
     --solution "$ROOT/baseline/solution.py" --sequences 3 | grep -E 'CPU:|baseline'
-taskset -c 0 "$PY" "$ROOT/tools/bench_latency.py" \
-    --solution "$CAND/solution.py" --sequences 3 | grep -E "candidate_$SLUG"
+BENCH=$(taskset -c 0 "$PY" "$ROOT/tools/bench_latency.py" \
+    --solution "$CAND/solution.py" --sequences 3 | grep -E "candidate_$SLUG")
+echo "$BENCH"
+US=$(echo "$BENCH" | LC_ALL=C awk '{for (i = 1; i <= NF; i++) if ($i ~ /^[0-9.]+$/) { print $i; exit }}')
+VERDICT=$(LC_ALL=C awk -v us="$US" -v lim="$LIMIT_US" -v warn="$WARN_US" \
+    'BEGIN { printf "%s %.1f", (us + 0 > lim ? "ОТКАЗ" : (us + 0 > warn ? "ПРЕДУПРЕЖДЕНИЕ" : "OK")), us * 0.94 }')
+echo "проекция на сервер: ${VERDICT#* } мин из 60 (0.94 мин на мкс/строку) — ${VERDICT%% *}"
+case "$VERDICT" in
+    ОТКАЗ*) echo "ОТКАЗ: $US мкс/строку выше $LIMIT_US — пара h96 через IOBinding так и ушла в TIMEOUT 69:57." >&2; exit 1 ;;
+    ПРЕДУПРЕЖ*) echo "! запас до лимита меньше 20%" >&2 ;;
+esac
 
 echo
 echo "=== 3/4 построчный контракт ==="
