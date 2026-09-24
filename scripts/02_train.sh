@@ -28,10 +28,19 @@ EXTRA="${5:-}"
 # строку пришлось бы объяснять. Теперь сид один.
 SEED="${6:-1}"
 
-"$PY" "$ROOT/tools/kaggle_train.py" --slug "$SLUG" --data-slug "$DATA" \
+# Ядро на аккаунте второго участника команды (его квота GPU):
+#   RUNNER=uliabzh RUNNER_TOKEN=~/.kaggle/ul_access_token scripts/02_train.sh …
+# Код заливает badzhik, данные и код ядро читает из датасетов badzhik,
+# расшаренных этому аккаунту.
+RUNNER_ARGS=()
+if [[ -n "${RUNNER:-}" ]]; then
+    RUNNER_ARGS=(--runner-user "$RUNNER" --runner-token "${RUNNER_TOKEN:?нужен RUNNER_TOKEN}")
+fi
+
+"$PY" "$ROOT/tools/kaggle_train.py" "${RUNNER_ARGS[@]}" --slug "$SLUG" --data-slug "$DATA" \
     --epochs "$EPOCHS" --batch 32 --holdout "$HOLDOUT" --seed "$SEED" --extra="$EXTRA" \
-    --timeout-minutes 300 2>&1 | tee "$ROOT/runs/train_$SLUG.log"
+    --timeout-minutes 720 2>&1 | tee "$ROOT/runs/train_$SLUG.log"
 
 echo
-echo "смотреть логи вживую: https://www.kaggle.com/badzhik/code"
+echo "смотреть логи вживую: https://www.kaggle.com/${RUNNER:-badzhik}/code"
 echo "дальше: scripts/03_validate.sh $SLUG"

@@ -18,12 +18,18 @@ Kaggle-ядро типа `script` — это **один** файл, а обуч�
     .venv/bin/python tools/kaggle_train.py --slug wnn-gru-trial --epochs 6
     .venv/bin/python tools/kaggle_train.py --slug wnn-gru-trial --fetch-only
 
+Ядро можно запустить на аккаунте второго участника команды (его квота GPU):
+`--runner-user` и `--runner-token` (файл его access_token). Код по-прежнему
+заливает `--user` своим токеном, ядро читает данные и код из датасетов
+`--user`, расшаренных исполнителю (Viewer).
+
 Ядро приватное и без интернета: данные соревнования распространять нельзя.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -40,23 +46,38 @@ PACKAGE = ROOT / 'training'
 from training.codehash import package_hash  # noqa: E402
 
 
-def run(*args: str, check: bool = True) -> str:
-    result = subprocess.run([KAGGLE, *args], capture_output=True, text=True)
+def run(*args: str, check: bool = True, token: str | None = None) -> str:
+    # token — путь к access_token другого аккаунта; KAGGLE_API_TOKEN принимает
+    # и путь, и перекрывает ~/.kaggle/access_token.
+    env = {**os.environ, 'KAGGLE_API_TOKEN': token} if token else None
+    result = subprocess.run([KAGGLE, *args], capture_output=True, text=True, env=env)
     output = (result.stdout or '') + (result.stderr or '')
     if check and result.returncode != 0:
         raise SystemExit(f'kaggle {" ".join(args)} упал:\n{output}')
     return output
 
 
-def upload_code(user: str, code_slug: str, staging: Path) -> str:
+def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> str:
     """Залить пакет `training/` приватным датасетом. Возвращает его хэш.
 
     Пакет кладётся одним zip, а не деревом файлов: `datasets create` по
     умолчанию пропускает подкаталоги (`--dir-mode skip`) и отвечает «Please
     upload at least one file», а полагаться на то, распакует ли Kaggle архив
     при монтировании, не хочется — стаб распакует сам.
+
+    Пока новая версия обрабатывается, ядро чужого аккаунта (`token`) не
+    принимает датасет источником («not valid dataset sources», 24.09) и
+    остаётся без кода; `datasets status` при этом уже отвечает `ready` про
+    прошлую версию. Поэтому неизменённый код не перезаливается вовсе, а после
+    заливки ждём, пока исполнитель увидит новый список файлов.
     """
     digest = package_hash(PACKAGE)
+    dataset = f'{user}/{code_slug}'
+    marker = staging.parent / f'.{code_slug}.hash'
+    if marker.exists() and marker.read_text() == digest:
+        print(f'код не менялся: {dataset}, хэш пакета {digest}')
+        return digest
+    before = run('datasets', 'files', '-v', dataset, check=False, token=token)
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
@@ -64,7 +85,6 @@ def upload_code(user: str, code_slug: str, staging: Path) -> str:
         for path in sorted(PACKAGE.rglob('*.py')):
             if '__pycache__' not in path.parts:
                 archive.write(path, Path('training') / path.relative_to(PACKAGE))
-    dataset = f'{user}/{code_slug}'
     (staging / 'dataset-metadata.json').write_text(json.dumps({
         'title': code_slug.replace('-', ' '), 'id': dataset,
         'licenses': [{'name': 'other'}],
@@ -75,12 +95,20 @@ def upload_code(user: str, code_slug: str, staging: Path) -> str:
     else:
         # Без --public: датасет создаётся приватным. Код публиковать нельзя.
         print(run('datasets', 'create', '-p', str(staging), '-q'))
+    for _ in range(40):
+        time.sleep(15)
+        now = run('datasets', 'files', '-v', dataset, check=False, token=token)
+        if now != before and 'training' in now:
+            break
+    else:
+        raise SystemExit(f'{dataset}: новая версия не видна за 10 мин')
+    marker.write_text(digest)
     print(f'код залит: {dataset}, хэш пакета {digest}')
     return digest
 
 
-def build_kernel(folder: Path, user: str, slug: str, data_slug: str, code_slug: str,
-                 train_args: list[str]) -> None:
+def build_kernel(folder: Path, runner: str, owner: str, slug: str, data_slug: str,
+                 code_slug: str, train_args: list[str]) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     # Ядро — стаб. Путь ищем глобом, а не зашиваем: Kaggle монтирует датасет
     # не всегда по ожидаемому слагу (та же причина, что у resolve_data).
@@ -104,7 +132,7 @@ def build_kernel(folder: Path, user: str, slug: str, data_slug: str, code_slug: 
         'from training.train import main\n'
         f'main({train_args!r})\n')
     (folder / 'kernel-metadata.json').write_text(json.dumps({
-        'id': f'{user}/{slug}',
+        'id': f'{runner}/{slug}',
         'title': slug.replace('-', ' '),
         'code_file': 'run_training.py',
         'language': 'python',
@@ -113,17 +141,17 @@ def build_kernel(folder: Path, user: str, slug: str, data_slug: str, code_slug: 
         'enable_gpu': True,
         'enable_tpu': False,
         'enable_internet': False,
-        'dataset_sources': [f'{user}/{data_slug}', f'{user}/{code_slug}'],
+        'dataset_sources': [f'{owner}/{data_slug}', f'{owner}/{code_slug}'],
         'competition_sources': [],
         'kernel_sources': [],
     }, indent=2))
 
 
-def wait(kernel: str, poll: int, timeout_minutes: int) -> str:
+def wait(kernel: str, poll: int, timeout_minutes: int, token: str | None) -> str:
     deadline = time.time() + timeout_minutes * 60
     last = ''
     while time.time() < deadline:
-        status = run('kernels', 'status', kernel, check=False).strip()
+        status = run('kernels', 'status', kernel, check=False, token=token).strip()
         if status != last:
             print(f'[{time.strftime("%H:%M:%S")}] {status}', flush=True)
             last = status
@@ -137,7 +165,11 @@ def wait(kernel: str, poll: int, timeout_minutes: int) -> str:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--slug', default='wnn-gru-trial')
-    parser.add_argument('--user', default='badzhik')
+    parser.add_argument('--user', default='badzhik', help='владелец данных и кода')
+    parser.add_argument('--runner-user', default=None,
+                        help='аккаунт, на котором идёт ядро; по умолчанию --user')
+    parser.add_argument('--runner-token', default=None,
+                        help='файл access_token аккаунта-исполнителя')
     parser.add_argument('--data-slug', default='wnn-subset-200')
     parser.add_argument('--code-slug', default='wnn-code',
                         help='приватный датасет с пакетом training/')
@@ -155,12 +187,17 @@ def main():
     parser.add_argument('--fetch-only', action='store_true', help='только забрать результат')
     args = parser.parse_args()
 
-    kernel = f'{args.user}/{args.slug}'
+    if bool(args.runner_user) != bool(args.runner_token):
+        raise SystemExit('--runner-user и --runner-token задаются только вместе')
+    runner = args.runner_user or args.user
+    token = str(Path(args.runner_token).expanduser()) if args.runner_token else None
+    kernel = f'{runner}/{args.slug}'
     out = ROOT / 'runs' / args.slug
     folder = ROOT / 'runs' / 'kernels' / args.slug
 
     if not args.fetch_only:
-        digest = upload_code(args.user, args.code_slug, folder.parent / f'{args.slug}-code')
+        digest = upload_code(args.user, args.code_slug, folder.parent / f'{args.slug}-code',
+                             token)
         extra = shlex.split(args.extra)
         # Ключ, заданный в --extra, вытесняет умолчание, а не дублирует его.
         # Раньше в ядре читалось `--seed 1 … --seed 2` и `--chunk 512 … --chunk 2048`:
@@ -177,16 +214,17 @@ def main():
             if flag not in extra:
                 train_args += [flag, value]
         train_args += ['--require-gpu', '--expect-code-hash', digest] + extra
-        build_kernel(folder, args.user, args.slug, args.data_slug, args.code_slug, train_args)
-        print(run('kernels', 'push', '-p', str(folder)))
+        build_kernel(folder, runner, args.user, args.slug, args.data_slug, args.code_slug,
+                     train_args)
+        print(run('kernels', 'push', '-p', str(folder), token=token))
         time.sleep(10)  # статус появляется не мгновенно
-        status = wait(kernel, args.poll, args.timeout_minutes)
+        status = wait(kernel, args.poll, args.timeout_minutes, token)
         if 'error' in status.lower():
-            print(run('kernels', 'output', kernel, '-p', str(out), check=False))
+            print(run('kernels', 'output', kernel, '-p', str(out), check=False, token=token))
             raise SystemExit(f'ядро упало: {status}')
 
     out.mkdir(parents=True, exist_ok=True)
-    print(run('kernels', 'output', kernel, '-p', str(out)))
+    print(run('kernels', 'output', kernel, '-p', str(out), token=token))
     log = out / f'{args.slug}.log'
     if log.exists():
         entries = json.loads(log.read_text())
