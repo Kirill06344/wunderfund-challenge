@@ -56,9 +56,13 @@ def main():
             eta = (time.time() - started) / done * (len(features) - done)
             print(f'{done}/{len(features)}, осталось ~{eta / 60:.0f} мин', flush=True)
     teacher.flush()
-    (out / 'teacher.json').write_text(json.dumps({
-        'models': [str(Path(m).resolve().relative_to(ROOT)) for m in args.models],
-        'data': str(Path(args.data)), 'shape': list(teacher.shape), 'dtype': 'float16',
+    # manifest.json — с полями `sequences` и `seed` исходной подвыборки: его
+    # читает tools/kaggle_upload.py, а заодно он пришпиливает учителя к данным.
+    source = json.loads((Path(args.data) / 'manifest.json').read_text())
+    (out / 'manifest.json').write_text(json.dumps({
+        'teacher_models': [str(Path(m).resolve().relative_to(ROOT)) for m in args.models],
+        'data': str(Path(args.data)), 'sequences': source['sequences'], 'seed': source['seed'],
+        'shape': list(teacher.shape), 'dtype': 'float16',
     }, indent=2, ensure_ascii=False))
     print(f'готово: {out / "teacher.npy"}, {(time.time() - started) / 60:.1f} мин')
 
