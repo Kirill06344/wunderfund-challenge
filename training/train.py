@@ -47,6 +47,12 @@ baseline; `lstm` — та же схема на ячейках LSTM, у неё д
 скрытой маски ровно **одно** число (docs/RESULTS.md §6). Отложка не
 взвешивается: её кривая должна сравниваться с прошлыми прогонами.
 
+`--teacher DIR` — дистилляция: цель `α·y + (1−α)·учитель`, где учитель —
+прогнозы ансамбля на тех же последовательностях (`tools/make_teacher.py`),
+α = `--teacher-mix`. Веса строк остаются `|clip(y)|`. Ансамбль из трёх сетей
+даёт на valid +0.0026 к лучшей одиночной, но не влезает по такту; ученик
+получает его знание по цене одной сети.
+
 `--chrono-init` задаёт смещения гейта обновления по log-равномерным таймскейлам
 (Tallec & Ollivier): часть юнитов с рождения помнит сотни шагов, а не единицы.
 Линейный зонд показал, что отклонения признаков от их EMA на горизонтах
@@ -281,6 +287,19 @@ def resolve_data(path: Path) -> Path:
     raise SystemExit(f'не нашёл features.npy под {path}')
 
 
+def resolve_teacher(path: Path) -> Path:
+    """Найти teacher.npy: по пути, иначе под /kaggle/input (как resolve_data)."""
+    if (path / 'teacher.npy').exists():
+        return path / 'teacher.npy'
+    for root in (path, Path('/kaggle/input')):
+        if root.exists():
+            found = sorted(root.rglob('teacher.npy'))
+            if found:
+                print(f'teacher.npy найден в {found[0].parent}', flush=True)
+                return found[0]
+    raise SystemExit(f'не нашёл teacher.npy под {path}')
+
+
 def set_seeds(seed: int):
     random.seed(seed)
     np.random.seed(seed)
@@ -436,6 +455,10 @@ def main(argv=None):
                         help='коэффициент EMA весов, 0 — выключено (типично 0.999)')
     parser.add_argument('--chrono-init', type=float, default=0.0,
                         help='макс. таймскейл гейта обновления, 0 — обычная инициализация')
+    parser.add_argument('--teacher', default='',
+                        help='каталог с teacher.npy (tools/make_teacher.py): дистилляция')
+    parser.add_argument('--teacher-mix', type=float, default=0.5,
+                        help='доля настоящего таргета в цели: α·y + (1−α)·учитель')
     parser.add_argument('--require-gpu', action='store_true',
                         help='падать, если CUDA недоступна (ставит kaggle_train.py)')
     parser.add_argument('--expect-code-hash', default='',
@@ -474,7 +497,17 @@ def main(argv=None):
     if args.steps_per_sequence:
         features = features[:, :args.steps_per_sequence]
         targets = targets[:, :args.steps_per_sequence]
+    teacher = None
+    if args.teacher:
+        teacher = np.load(resolve_teacher(Path(args.teacher)), mmap_mode='r')
+        if teacher.shape[0] < len(features) or teacher.shape[1] < features.shape[1]:
+            raise SystemExit(f'teacher.npy {teacher.shape} не покрывает данные {features.shape}')
+        teacher = teacher[:len(features), :features.shape[1]]
     holdout = min(args.holdout, max(1, len(features) // 5))
+    train_t = None if teacher is None else teacher[holdout:]
+    if teacher is not None:
+        print(f'дистилляция: цель {args.teacher_mix}·y + {1 - args.teacher_mix:.2f}·учитель, '
+              f'веса строк по-прежнему |y|', flush=True)
     train_x, train_y = features[holdout:], targets[holdout:]
     hold_x, hold_y = features[:holdout], targets[:holdout]
     if device.type == 'cuda':
@@ -569,6 +602,8 @@ def main(argv=None):
             index = np.sort(order[batch_start:batch_start + args.batch])
             x = torch.from_numpy(np.array(train_x[index], dtype=np.float32))
             y = torch.from_numpy(np.array(train_y[index], dtype=np.float32))
+            t = (None if train_t is None
+                 else torch.from_numpy(np.array(train_t[index], dtype=np.float32)))
             y_aux = None
             if horizons:
                 # Хвост добивается нулями, а не последним значением: вес строки
@@ -586,7 +621,12 @@ def main(argv=None):
                     piece = piece + noise_sigma * torch.randn(
                         piece.shape, generator=noise_rng, device=device, dtype=piece.dtype)
                 label = torch.clamp(y[:, at:at + args.chunk].to(device), -METRIC_CLIP, METRIC_CLIP)
+                # Вес — от настоящего таргета: метрика взвешивает по нему, а
+                # учитель лишь сглаживает цель внутри этих весов.
                 weight = label.abs()
+                if t is not None:
+                    label = (args.teacher_mix * label
+                             + (1 - args.teacher_mix) * t[:, at:at + args.chunk].to(device))
                 if at < WARMUP:  # warm-up не скорится — и не учим на нём
                     weight[:, :WARMUP - at] = 0.0
                 if batch_weight is not None:

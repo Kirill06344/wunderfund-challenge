@@ -108,7 +108,7 @@ def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> 
 
 
 def build_kernel(folder: Path, runner: str, owner: str, slug: str, data_slug: str,
-                 code_slug: str, train_args: list[str]) -> None:
+                 code_slug: str, train_args: list[str], extra_data: list[str]) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     # Ядро — стаб. Путь ищем глобом, а не зашиваем: Kaggle монтирует датасет
     # не всегда по ожидаемому слагу (та же причина, что у resolve_data).
@@ -141,7 +141,7 @@ def build_kernel(folder: Path, runner: str, owner: str, slug: str, data_slug: st
         'enable_gpu': True,
         'enable_tpu': False,
         'enable_internet': False,
-        'dataset_sources': [f'{owner}/{data_slug}', f'{owner}/{code_slug}'],
+        'dataset_sources': [f'{owner}/{s}' for s in (data_slug, code_slug, *extra_data)],
         'competition_sources': [],
         'kernel_sources': [],
     }, indent=2))
@@ -173,6 +173,8 @@ def main():
     parser.add_argument('--data-slug', default='wnn-subset-200')
     parser.add_argument('--code-slug', default='wnn-code',
                         help='приватный датасет с пакетом training/')
+    parser.add_argument('--extra-data', action='append', default=[],
+                        help='ещё датасет --user в ядро, напр. учитель для --teacher')
     parser.add_argument('--arch', default=None, help='архитектура из training/models')
     parser.add_argument('--epochs', type=int, default=6)
     parser.add_argument('--batch', type=int, default=32)
@@ -215,7 +217,7 @@ def main():
                 train_args += [flag, value]
         train_args += ['--require-gpu', '--expect-code-hash', digest] + extra
         build_kernel(folder, runner, args.user, args.slug, args.data_slug, args.code_slug,
-                     train_args)
+                     train_args, args.extra_data)
         print(run('kernels', 'push', '-p', str(folder), token=token))
         time.sleep(10)  # статус появляется не мгновенно
         status = wait(kernel, args.poll, args.timeout_minutes, token)

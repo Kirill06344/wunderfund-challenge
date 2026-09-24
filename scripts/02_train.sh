@@ -33,8 +33,10 @@ SEED="${6:-1}"
 # Код заливает badzhik, данные и код ядро читает из датасетов badzhik,
 # расшаренных этому аккаунту.
 RUNNER_ARGS=()
+# Дополнительный датасет в ядро (учитель для `--teacher`): EXTRA_DATA=wnn-teacher-3
+[[ -n "${EXTRA_DATA:-}" ]] && RUNNER_ARGS+=(--extra-data "$EXTRA_DATA")
 if [[ -n "${RUNNER:-}" ]]; then
-    RUNNER_ARGS=(--runner-user "$RUNNER" --runner-token "${RUNNER_TOKEN:?нужен RUNNER_TOKEN}")
+    RUNNER_ARGS+=(--runner-user "$RUNNER" --runner-token "${RUNNER_TOKEN:?нужен RUNNER_TOKEN}")
 fi
 
 "$PY" "$ROOT/tools/kaggle_train.py" "${RUNNER_ARGS[@]}" --slug "$SLUG" --data-slug "$DATA" \
