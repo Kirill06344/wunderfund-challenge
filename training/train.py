@@ -53,6 +53,12 @@ baseline; `lstm` — та же схема на ячейках LSTM, у неё д
 даёт на valid +0.0026 к лучшей одиночной, но не влезает по такту; ученик
 получает его знание по цене одной сети.
 
+`--loss-mask DIR` — вес строки `|y| · (floor + (1−floor)·p)`, где `p` —
+прогноз `is_scored` по признакам (`mask_p.npy`, предсказатель обучен на
+valid). Скоримые строки — отдельный режим (у пары 0.684 на них против 0.487
+вне маски), а train маски не несёт; перевеска по `std a6` берёт из неё одно
+число на последовательность, эта — по строке.
+
 `--chrono-init` задаёт смещения гейта обновления по log-равномерным таймскейлам
 (Tallec & Ollivier): часть юнитов с рождения помнит сотни шагов, а не единицы.
 Линейный зонд показал, что отклонения признаков от их EMA на горизонтах
@@ -287,17 +293,21 @@ def resolve_data(path: Path) -> Path:
     raise SystemExit(f'не нашёл features.npy под {path}')
 
 
-def resolve_teacher(path: Path) -> Path:
-    """Найти teacher.npy: по пути, иначе под /kaggle/input (как resolve_data)."""
-    if (path / 'teacher.npy').exists():
-        return path / 'teacher.npy'
+def resolve_file(path: Path, name: str) -> Path:
+    """Найти name: по пути, иначе под /kaggle/input (как resolve_data)."""
+    if (path / name).exists():
+        return path / name
     for root in (path, Path('/kaggle/input')):
         if root.exists():
-            found = sorted(root.rglob('teacher.npy'))
+            found = sorted(root.rglob(name))
             if found:
-                print(f'teacher.npy найден в {found[0].parent}', flush=True)
+                print(f'{name} найден в {found[0].parent}', flush=True)
                 return found[0]
-    raise SystemExit(f'не нашёл teacher.npy под {path}')
+    raise SystemExit(f'не нашёл {name} под {path}')
+
+
+def resolve_teacher(path: Path) -> Path:
+    return resolve_file(path, 'teacher.npy')
 
 
 def set_seeds(seed: int):
@@ -477,6 +487,9 @@ def main(argv=None):
                         help='tcn: ядро свёртки; дилатации kernel**i, окно 1 + (k-1)·Σd')
     parser.add_argument('--teacher', default='',
                         help='каталог с teacher.npy (tools/make_teacher.py): дистилляция')
+    parser.add_argument('--loss-mask', default='',
+                        help='каталог с mask_p.npy: вес строки |y|·(floor + (1−floor)·p)')
+    parser.add_argument('--mask-floor', type=float, default=0.0)
     parser.add_argument('--teacher-mix', type=float, default=0.5,
                         help='доля настоящего таргета в цели: α·y + (1−α)·учитель')
     parser.add_argument('--require-gpu', action='store_true',
@@ -523,8 +536,19 @@ def main(argv=None):
         if teacher.shape[0] < len(features) or teacher.shape[1] < features.shape[1]:
             raise SystemExit(f'teacher.npy {teacher.shape} не покрывает данные {features.shape}')
         teacher = teacher[:len(features), :features.shape[1]]
+    mask_p = None
+    if args.loss_mask:
+        mask_p = np.load(resolve_file(Path(args.loss_mask), 'mask_p.npy'), mmap_mode='r')
+        if mask_p.shape[0] < len(features) or mask_p.shape[1] < features.shape[1]:
+            raise SystemExit(f'mask_p.npy {mask_p.shape} не покрывает данные {features.shape}')
+        mask_p = mask_p[:len(features), :features.shape[1]]
     holdout = min(args.holdout, max(1, len(features) // 5))
     train_t = None if teacher is None else teacher[holdout:]
+    train_m = None if mask_p is None else mask_p[holdout:]
+    if mask_p is not None:
+        print(f'вес строк по маске: |y|·({args.mask_floor} + {1 - args.mask_floor:.2f}·p), '
+              f'средний p {float(np.asarray(train_m[:50, WARMUP:], dtype=np.float32).mean()):.4f}',
+              flush=True)
     if teacher is not None:
         print(f'дистилляция: цель {args.teacher_mix}·y + {1 - args.teacher_mix:.2f}·учитель, '
               f'веса строк по-прежнему |y|', flush=True)
@@ -626,6 +650,8 @@ def main(argv=None):
             y = torch.from_numpy(np.array(train_y[index], dtype=np.float32))
             t = (None if train_t is None
                  else torch.from_numpy(np.array(train_t[index], dtype=np.float32)))
+            m = (None if train_m is None
+                 else torch.from_numpy(np.array(train_m[index], dtype=np.float32)))
             y_aux = None
             if horizons:
                 # Хвост добивается нулями, а не последним значением: вес строки
@@ -649,6 +675,9 @@ def main(argv=None):
                 if t is not None:
                     label = (args.teacher_mix * label
                              + (1 - args.teacher_mix) * t[:, at:at + args.chunk].to(device))
+                if m is not None:
+                    weight = weight * (args.mask_floor + (1 - args.mask_floor)
+                                       * m[:, at:at + args.chunk].to(device).unsqueeze(-1))
                 if at < WARMUP:  # warm-up не скорится — и не учим на нём
                     weight[:, :WARMUP - at] = 0.0
                 if batch_weight is not None:
