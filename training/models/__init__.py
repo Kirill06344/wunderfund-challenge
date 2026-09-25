@@ -9,8 +9,9 @@ from __future__ import annotations
 from .base import N_FEATURES, N_TARGETS, SplitHead, StackBase
 from .recurrent import CELLS, RecurrentStack
 from .ssm import SSMStack, diagonal_scan
+from .tcn import TCNStack, ZeroStateWrapper
 
-ARCHITECTURES = ('gru', 'lstm', 'ssm', 'ssm-lstm')
+ARCHITECTURES = ('gru', 'lstm', 'ssm', 'ssm-lstm', 'tcn')
 
 
 def build(arch: str, hidden: int, layers: int, standardize: bool = False,
@@ -27,8 +28,12 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
                         cell='lstm' if arch == 'ssm-lstm' else 'gru',
                         standardize=standardize, ema_scales=ema_scales,
                         head_hidden=head_hidden, **extra)
+    if arch == 'tcn':
+        return TCNStack(hidden=hidden, layers=layers, standardize=standardize,
+                        ema_scales=ema_scales, head_hidden=head_hidden, **extra)
     raise ValueError(f'неизвестная архитектура {arch!r}, есть {ARCHITECTURES}')
 
 
 __all__ = ['ARCHITECTURES', 'N_FEATURES', 'N_TARGETS', 'RecurrentStack',
-           'SSMStack', 'SplitHead', 'StackBase', 'build', 'diagonal_scan']
+           'SSMStack', 'SplitHead', 'StackBase', 'TCNStack', 'ZeroStateWrapper', 'build',
+           'diagonal_scan']

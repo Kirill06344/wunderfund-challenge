@@ -80,7 +80,7 @@ import torch
 import torch.nn as nn
 
 from training.codehash import package_hash
-from training.models import ARCHITECTURES, N_FEATURES, N_TARGETS, build
+from training.models import ARCHITECTURES, N_FEATURES, N_TARGETS, ZeroStateWrapper, build
 
 WARMUP = 99
 METRIC_CLIP = 2.0
@@ -404,6 +404,24 @@ def export_batch_onnx(model, path: Path, device):
     model.train()
 
 
+def export_tcn_batch_onnx(model, path: Path, device):
+    """TCN для батчевого скорера: вся последовательность за вызов, без входов-состояний.
+
+    Шаговый граф держит буферы свёрток входами — батчевый скорер умеет
+    подставлять нули только в op RNN, поэтому здесь нулевой буфер создаётся
+    внутри графа, а оси batch и seq динамические с самого экспорта.
+    """
+    folded = prepare_export(model, device)
+    wrapper = ZeroStateWrapper(folded).eval()
+    torch.onnx.export(
+        wrapper, (torch.zeros(2, 64, N_FEATURES, device=device),), str(path), opset_version=17,
+        input_names=['features'], output_names=['prediction'],
+        dynamic_axes={'features': {0: 'batch', 1: 'seq'}, 'prediction': {0: 'batch', 1: 'seq'}},
+        dynamo=False,
+    )
+    model.train()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', default='/kaggle/input/wnn-subset-200',
@@ -455,6 +473,8 @@ def main(argv=None):
                         help='коэффициент EMA весов, 0 — выключено (типично 0.999)')
     parser.add_argument('--chrono-init', type=float, default=0.0,
                         help='макс. таймскейл гейта обновления, 0 — обычная инициализация')
+    parser.add_argument('--kernel', type=int, default=4,
+                        help='tcn: ядро свёртки; дилатации kernel**i, окно 1 + (k-1)·Σd')
     parser.add_argument('--teacher', default='',
                         help='каталог с teacher.npy (tools/make_teacher.py): дистилляция')
     parser.add_argument('--teacher-mix', type=float, default=0.5,
@@ -530,6 +550,8 @@ def main(argv=None):
 
     extra = ({'state_dim': args.state_dim, 'memory_out': args.memory_out}
              if args.arch.startswith('ssm') else {})
+    if args.arch == 'tcn':
+        extra = {'kernel': args.kernel}
     model = build(args.arch, hidden=args.hidden, layers=args.layers,
                   standardize=args.standardize, ema_scales=ema_scales,
                   head_hidden=args.head_hidden, **extra).to(device)
@@ -692,6 +714,8 @@ def main(argv=None):
         export_onnx(model, out / f'{stem}.onnx', torch.device('cpu'))
         if ema_scales:  # второй граф из тех же весов — только для батчевого скорера
             export_batch_onnx(model, out / f'{stem}_batch.onnx', torch.device('cpu'))
+        if args.arch == 'tcn':
+            export_tcn_batch_onnx(model, out / f'{stem}_batch.onnx', torch.device('cpu'))
         model.to(device)
 
     save(last_state, 'model_last')
