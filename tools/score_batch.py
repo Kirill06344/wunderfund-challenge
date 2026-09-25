@@ -66,10 +66,15 @@ def batchify(onnx_path: Path) -> bytes:
     """
     model = onnx.load(str(onnx_path))
     graph = model.graph
+    # Промежуточные формы, выведенные при батче 1 (их пишет, например,
+    # quantize_dynamic), оптимизатор ORT зашивает в Reshape — в батчевой копии
+    # они не нужны: ORT выведет их заново из динамических осей.
+    del graph.value_info[:]
 
     hidden_names = set()
     for node in graph.node:
-        if node.op_type in ('GRU', 'LSTM', 'RNN'):
+        # DynamicQuantizeLSTM — int8-LSTM из com.microsoft, раскладка входов та же.
+        if node.op_type in ('GRU', 'LSTM', 'RNN', 'DynamicQuantizeLSTM'):
             if len(node.input) > 5 and node.input[5]:
                 hidden_names.add(node.input[5])
             if len(node.input) > 6 and node.input[6]:
