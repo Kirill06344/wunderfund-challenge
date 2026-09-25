@@ -23,12 +23,15 @@ CELLS = {'gru': nn.GRU, 'lstm': nn.LSTM}
 class RecurrentStack(StackBase):
     def __init__(self, cell: str = 'gru', hidden: int = 128, layers: int = 2,
                  standardize: bool = False, ema_scales: tuple = (),
-                 head_hidden: int = 0):
+                 head_hidden: int = 0, dropout: float = 0.0):
         if cell not in CELLS:
             raise ValueError(f'неизвестная ячейка {cell!r}, есть {sorted(CELLS)}')
         super().__init__(standardize=standardize, ema_scales=ema_scales)
         self.cell = cell
         self.hidden = hidden
+        # Dropout на выходе каждого слоя (между слоями и перед головой); только в
+        # обучении, в графе его нет. При 0 RNG не трогается — прошлые прогоны те же.
+        self.dropout = dropout
         # Порядок создания подмодулей фиксирован: сначала ячейки, потом голова.
         # Он определяет порядок выборки из RNG, то есть весь прогон при данном сиде.
         self.cells = nn.ModuleList(
@@ -76,6 +79,8 @@ class RecurrentStack(StackBase):
             else:
                 out, h = layer(out, states[i])
                 outgoing.append(h)
+            if self.dropout > 0 and self.training:
+                out = nn.functional.dropout(out, self.dropout, training=True)
         if self.aux_head is not None and self.training:
             self.last_aux = self.aux_head(out)
         return self.reg_head(out), outgoing

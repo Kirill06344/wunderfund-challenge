@@ -15,14 +15,17 @@ ARCHITECTURES = ('gru', 'lstm', 'ssm', 'ssm-lstm', 'tcn')
 
 
 def build(arch: str, hidden: int, layers: int, standardize: bool = False,
-          ema_scales: tuple = (), head_hidden: int = 0, **extra) -> StackBase:
+          ema_scales: tuple = (), head_hidden: int = 0, dropout: float = 0.0,
+          **extra) -> StackBase:
     """`extra` — ключи, специфичные для архитектуры (`state_dim`, `memory_out`…)."""
     if arch in CELLS:
         if extra:
             raise ValueError(f'{arch} не принимает {sorted(extra)}')
         return RecurrentStack(cell=arch, hidden=hidden, layers=layers,
                               standardize=standardize, ema_scales=ema_scales,
-                              head_hidden=head_hidden)
+                              head_hidden=head_hidden, dropout=dropout)
+    if dropout:
+        raise ValueError(f'{arch}: dropout есть только у gru/lstm')
     if arch in ('ssm', 'ssm-lstm'):
         return SSMStack(hidden=hidden, layers=layers,
                         cell='lstm' if arch == 'ssm-lstm' else 'gru',

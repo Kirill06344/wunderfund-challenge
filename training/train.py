@@ -543,6 +543,10 @@ def main(argv=None):
                         help='ssm: каналов диагональной памяти (цена O(d) на шаг)')
     parser.add_argument('--memory-out', type=int, default=64,
                         help='ssm: сколько каналов памяти подмешивается ко входу')
+    parser.add_argument('--dropout', type=float, default=0.0,
+                        help='gru/lstm: dropout на выходе каждого слоя, только в обучении')
+    parser.add_argument('--weight-decay', type=float, default=0.01,
+                        help='AdamW weight decay (0.01 — умолчание torch, как раньше)')
     parser.add_argument('--head-hidden', type=int, default=0,
                         help='своя нелинейная голова на каждый таргет шириной N '
                              '(0 — общая Linear(hidden, 2), как сейчас)')
@@ -689,7 +693,7 @@ def main(argv=None):
         extra = {'kernel': args.kernel}
     model = build(args.arch, hidden=args.hidden, layers=args.layers,
                   standardize=args.standardize, ema_scales=ema_scales,
-                  head_hidden=args.head_hidden, **extra).to(device)
+                  head_hidden=args.head_hidden, dropout=args.dropout, **extra).to(device)
     scan_gap = None
     if ema_scales:
         scan_gap = check_ema_scan(model, device)
@@ -727,7 +731,8 @@ def main(argv=None):
               f'{1 / scale.max():.3f}…{1 / scale.min():.3f}, '
               f'{time.perf_counter() - started_stats:.0f} с', flush=True)
     parameters = sum(p.numel() for p in model.parameters())
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
+                                  weight_decay=args.weight_decay)
     batches_per_epoch = max(1, int(np.ceil(len(train_x) / args.batch)))
     chunks_per_batch = int(np.ceil(train_x.shape[1] / args.chunk))
     scheduler = torch.optim.lr_scheduler.OneCycleLR(
