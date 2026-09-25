@@ -133,6 +133,41 @@ def weighted_corr_loss(prediction, target, weight, scale_cap: float, scale_penal
     return -corr.mean() + scale_penalty * (overshoot ** 2).mean()
 
 
+class GlobalCorr:
+    """Взвешенная корреляция против бегущих сумм по пройденным чанкам.
+
+    `--loss corr` считал корреляцию внутри чанка (32 посл. × 512 шагов): свои
+    средние у каждого чанка, и расхождение уровней прогноза между чанками и
+    последовательностями лосс не видит — а глобальная метрика наказывает
+    именно его. Здесь суммы Σw, Σwy, Σwp, Σwy², Σwp², Σwyp копятся с
+    затуханием `decay` (память ~1/(1−decay) чанков) без градиента, текущий
+    чанк входит с градиентом. Множитель W_всего / W_чанка возвращает градиенту
+    масштаб одного чанка — иначе он таял бы по мере накопления.
+    """
+
+    def __init__(self, decay: float):
+        self.decay = decay
+        self.sums = None
+
+    def __call__(self, prediction, target, weight):
+        p = prediction.reshape(-1, N_TARGETS)
+        y = target.reshape(-1, N_TARGETS)
+        w = weight.reshape(-1, N_TARGETS)
+        chunk = torch.stack([w.sum(0), (w * y).sum(0), (w * p).sum(0), (w * y * y).sum(0),
+                             (w * p * p).sum(0), (w * y * p).sum(0)])
+        total = chunk if self.sums is None else self.decay * self.sums + chunk
+        self.sums = total.detach()
+        sw, sy, sp, syy, spp, syp = total
+        if float(sw.min()) <= 0:
+            return prediction.sum() * 0.0
+        cov = syp / sw - (sy / sw) * (sp / sw)
+        vy = syy / sw - (sy / sw) ** 2
+        vp = spp / sw - (sp / sw) ** 2
+        corr = cov / torch.sqrt(vy * vp + 1e-8)
+        scale = (sw / chunk[0].clamp_min(1e-8)).detach()
+        return -(corr * scale).mean()
+
+
 def feature_statistics(features, stride: int, limit: int = 400):
     """Среднее и std по признакам на прореженной выборке обучающих строк.
 
@@ -456,6 +491,9 @@ def main(argv=None):
     parser.add_argument('--head-hidden', type=int, default=0,
                         help='своя нелинейная голова на каждый таргет шириной N '
                              '(0 — общая Linear(hidden, 2), как сейчас)')
+    parser.add_argument('--gcorr-weight', type=float, default=0.0,
+                        help='wmse + w·(−глобальная корреляция, GlobalCorr)')
+    parser.add_argument('--gcorr-decay', type=float, default=0.98)
     parser.add_argument('--loss', choices=('wmse', 'corr'), default='wmse',
                         help='wmse — взвешенный MSE, corr — сама метрика')
     parser.add_argument('--scale-cap', type=float, default=0.8,
@@ -641,6 +679,10 @@ def main(argv=None):
     ema = ({k: v.detach().clone() for k, v in model.state_dict().items()}
            if args.ema > 0 else None)
     started = time.perf_counter()
+    gcorr = GlobalCorr(args.gcorr_decay) if args.gcorr_weight > 0 else None
+    if gcorr is not None:
+        print(f'лосс: wmse + {args.gcorr_weight}·(−глобальная корреляция), '
+              f'затухание {args.gcorr_decay}', flush=True)
     for epoch in range(args.epochs):
         order = rng.permutation(len(train_x))
         running, seen = 0.0, 0
@@ -688,6 +730,8 @@ def main(argv=None):
                                               args.scale_cap, args.scale_penalty)
                 else:
                     loss = weighted_mse(prediction, label, weight)
+                if gcorr is not None:
+                    loss = loss + args.gcorr_weight * gcorr(prediction, label, weight)
                 if horizons:
                     aux_label = torch.clamp(y_aux[:, at:at + args.chunk].to(device),
                                             -METRIC_CLIP, METRIC_CLIP)
