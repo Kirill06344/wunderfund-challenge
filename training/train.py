@@ -318,14 +318,69 @@ def resolve_data(path: Path) -> Path:
     for root in (path, Path('/kaggle/input')):
         if root.exists():
             found = sorted(root.rglob('features.npy'))
+            # С --add-data под /kaggle/input два набора: берём тот, чей путь
+            # содержит слаг запрошенного, а при неоднозначности — падаем.
+            named = [f for f in found if path.name in f.parts]
+            if named or len(found) == 1:
+                pick = (named or found)[0]
+                print(f'features.npy найден в {pick.parent}', flush=True)
+                return pick.parent
             if found:
-                print(f'features.npy найден в {found[0].parent}', flush=True)
-                return found[0].parent
+                raise SystemExit(f'{path}: несколько features.npy и ни один не по слагу: '
+                                 f'{[str(f) for f in found]}')
     for root in (path, Path('/kaggle/input')):
         print(f'содержимое {root}:',
               [str(p) for p in root.rglob('*')][:40] if root.exists() else 'нет такого пути',
               flush=True)
     raise SystemExit(f'не нашёл features.npy под {path}')
+
+
+class ConcatRows:
+    """Несколько memmap'ов [N_i, T, C] как один по оси 0 — без копирования.
+
+    `--add-data`: train (47 ГБ) + valid (8 ГБ) в память не влезают, поэтому
+    склейка ленивая. Поддержано ровно то, чем трейнер индексирует данные:
+    срез по оси 0 (снова ConcatRows), целое и отсортированный массив индексов
+    (готовый ndarray), кортеж «строки, остальные оси».
+    """
+
+    def __init__(self, parts):
+        self.parts = [p for p in parts if len(p)]
+        self.offsets = np.cumsum([0] + [len(p) for p in self.parts])
+        self.shape = (int(self.offsets[-1]), *self.parts[0].shape[1:])
+        self.dtype = self.parts[0].dtype
+
+    def __len__(self):
+        return self.shape[0]
+
+    def __array__(self, dtype=None, copy=None):
+        out = np.concatenate([np.asarray(p) for p in self.parts])
+        return out if dtype is None else out.astype(dtype, copy=False)
+
+    def _rows(self, index):
+        index = np.asarray(index)
+        part = np.searchsorted(self.offsets, index, side='right') - 1
+        return part, index - self.offsets[part]
+
+    def __getitem__(self, key):
+        rest = ()
+        if isinstance(key, tuple):
+            key, rest = key[0], key[1:]
+        if isinstance(key, slice):
+            start, stop, step = key.indices(len(self))
+            if step != 1 or rest:
+                raise NotImplementedError('ConcatRows: срез с шагом или по другим осям')
+            parts = []
+            for p, lo in zip(self.parts, self.offsets[:-1]):
+                a, b = max(start - lo, 0), min(stop - lo, len(p))
+                if a < b:
+                    parts.append(p[a:b])
+            return ConcatRows(parts)
+        if np.ndim(key) == 0:
+            part, local = self._rows(int(key))
+            return self.parts[int(part)][(int(local), *rest)]
+        part, local = self._rows(key)
+        return np.stack([self.parts[int(q)][(int(i), *rest)] for q, i in zip(part, local)])
 
 
 def resolve_file(path: Path, name: str) -> Path:
@@ -525,6 +580,9 @@ def main(argv=None):
                         help='tcn: ядро свёртки; дилатации kernel**i, окно 1 + (k-1)·Σd')
     parser.add_argument('--teacher', default='',
                         help='каталог с teacher.npy (tools/make_teacher.py): дистилляция')
+    parser.add_argument('--add-data', default='',
+                        help='каталог со вторыми features.npy/targets.npy (valid): '
+                             'подклеивается в конец обучающей части, отложка остаётся из --data')
     parser.add_argument('--loss-mask', default='',
                         help='каталог с mask_p.npy: вес строки |y|·(floor + (1−floor)·p)')
     parser.add_argument('--mask-floor', type=float, default=0.0)
@@ -581,6 +639,21 @@ def main(argv=None):
             raise SystemExit(f'mask_p.npy {mask_p.shape} не покрывает данные {features.shape}')
         mask_p = mask_p[:len(features), :features.shape[1]]
     holdout = min(args.holdout, max(1, len(features) // 5))
+    if args.add_data:
+        if args.teacher or args.loss_mask or args.steps_per_sequence:
+            raise SystemExit('--add-data с --teacher/--loss-mask/--steps-per-sequence не собран')
+        extra = resolve_data(Path(args.add_data))
+        extra_x = np.load(extra / 'features.npy', mmap_mode='r')
+        extra_y = np.load(extra / 'targets.npy', mmap_mode='r')
+        if extra_x.shape[1:] != features.shape[1:] or extra_x.dtype != features.dtype:
+            raise SystemExit(f'--add-data {extra_x.shape} {extra_x.dtype} не совпадает '
+                             f'с {features.shape} {features.dtype}')
+        # Отложка — первые `holdout` посл. основного набора, как без --add-data:
+        # её кривая сравнима с прошлыми прогонами.
+        features = ConcatRows([features, extra_x])
+        targets = ConcatRows([targets, extra_y])
+        print(f'--add-data {extra}: +{len(extra_x)} посл. в обучение, всего {len(features)}',
+              flush=True)
     train_t = None if teacher is None else teacher[holdout:]
     train_m = None if mask_p is None else mask_p[holdout:]
     if mask_p is not None:

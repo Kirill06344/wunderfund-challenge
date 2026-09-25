@@ -49,7 +49,10 @@ def git_commit() -> str:
 def build(source: Path, out: Path, sequences: int, seed: int) -> dict:
     parquet = pq.ParquetFile(source)
     expected = ['seq_ix', 'step_in_seq', 'need_prediction', *FEATURE_COLUMNS, *TARGET_COLUMNS]
-    if parquet.schema_arrow.names != expected:
+    # valid.parquet отличается колонкой is_scored — для обучения на train + valid
+    # она не нужна, колонки читаются по именам.
+    names = [n for n in parquet.schema_arrow.names if n != 'is_scored']
+    if names != expected:
         raise ValueError(f'неожиданная схема {source.name}: {parquet.schema_arrow.names[:6]}…')
     total = parquet.num_row_groups
     if sequences > total:
