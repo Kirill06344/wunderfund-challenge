@@ -635,6 +635,11 @@ def main(argv=None):
     parser.add_argument('--seq-weight', action='store_true',
                         help='домножать вес строки на вес последовательности '
                              f'(ранг std a6 -> {SEQ_WEIGHT_LOW}...{SEQ_WEIGHT_HIGH})')
+    parser.add_argument('--seq-weight-low', type=float, default=SEQ_WEIGHT_LOW,
+                        help='--seq-weight: вес самой спокойной последовательности')
+    parser.add_argument('--seq-weight-high', type=float, default=SEQ_WEIGHT_HIGH,
+                        help='--seq-weight: вес самой бурной; low·high = 1 держит '
+                             'геометрическое среднее 1')
     parser.add_argument('--ema', type=float, default=0.0,
                         help='коэффициент EMA весов, 0 — выключено (типично 0.999)')
     parser.add_argument('--chrono-init', type=float, default=0.0,
@@ -739,7 +744,8 @@ def main(argv=None):
         started_weights = time.perf_counter()
         # Только по обучающей части: отложка не взвешивается, иначе её кривая
         # перестанет сравниваться с прошлыми прогонами.
-        seq_weight, volatility = sequence_weights(train_x)
+        seq_weight, volatility = sequence_weights(train_x, low=args.seq_weight_low,
+                                                  high=args.seq_weight_high)
         print(f'перевеска по std a6: std {volatility.min():.4f}…{volatility.max():.4f}, '
               f'вес {seq_weight.min():.2f}…{seq_weight.max():.2f} '
               f'(среднее {seq_weight.mean():.3f}, '
@@ -963,7 +969,7 @@ def main(argv=None):
         'ema_scales': list(ema_scales), 'ema_scan_gap': scan_gap,
         'seq_weight': None if seq_weight is None else {
             'feature': A6_NAME, 'index': A6_INDEX,
-            'low': SEQ_WEIGHT_LOW, 'high': SEQ_WEIGHT_HIGH,
+            'low': args.seq_weight_low, 'high': args.seq_weight_high,
             'mean': float(seq_weight.mean()),
             'geometric_mean': float(np.exp(np.log(seq_weight).mean())),
         },
