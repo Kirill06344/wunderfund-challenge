@@ -701,6 +701,9 @@ def main(argv=None):
     parser.add_argument('--add-data', default='',
                         help='каталог со вторыми features.npy/targets.npy (valid): '
                              'подклеивается в конец обучающей части, отложка остаётся из --data')
+    parser.add_argument('--add-data-weight', type=float, default=1.0,
+                        help='--add-data: множитель веса его последовательностей в лоссе '
+                             '(valid — другой период, ближе к тесту)')
     parser.add_argument('--loss-mask', default='',
                         help='каталог с mask_p.npy: вес строки |y|·(floor + (1−floor)·p)')
     parser.add_argument('--mask-floor', type=float, default=0.0)
@@ -768,6 +771,7 @@ def main(argv=None):
                              f'с {features.shape} {features.dtype}')
         # Отложка — первые `holdout` посл. основного набора, как без --add-data:
         # её кривая сравнима с прошлыми прогонами.
+        added_from = len(features) - holdout  # индекс в обучающей части, с которого идёт --add-data
         features = ConcatRows([features, extra_x])
         targets = ConcatRows([targets, extra_y])
         print(f'--add-data {extra}: +{len(extra_x)} посл. в обучение, всего {len(features)}',
@@ -801,6 +805,16 @@ def main(argv=None):
               f'(среднее {seq_weight.mean():.3f}, '
               f'геом. {np.exp(np.log(seq_weight).mean()):.3f}), '
               f'{time.perf_counter() - started_weights:.0f} с', flush=True)
+
+    if args.add_data and args.add_data_weight != 1.0:
+        # Множитель поверх перевески (или вместо неё): лосс делит на сумму весов,
+        # так что меняется только доля --add-data в градиенте, не масштаб шага.
+        base = seq_weight if seq_weight is not None else np.ones(len(train_x))
+        seq_weight = base.astype(np.float64).copy()
+        seq_weight[added_from:] *= args.add_data_weight
+        share = seq_weight[added_from:].sum() / seq_weight.sum()
+        print(f'--add-data-weight {args.add_data_weight}: доля добавленных посл. в весе '
+              f'{share:.3f} (по числу {(len(train_x) - added_from) / len(train_x):.3f})', flush=True)
 
     extra = ({'state_dim': args.state_dim, 'memory_out': args.memory_out}
              if args.arch.startswith('ssm') else {})
