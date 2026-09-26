@@ -246,6 +246,51 @@ def future_delta_loss(output, x, at: int, chunk: int, horizons, scale,
     return (weight * (output - target) ** 2).sum() / total
 
 
+def noise_rng_needed(args) -> bool:
+    return args.input_noise > 0
+
+
+def train_windows(model, optimizer, scheduler, train_x, train_y, seq_weight, rng,
+                  steps: int, args, device):
+    """Эпоха на случайных окнах: батч — `--batch` окон длины `--window`.
+
+    Каждое окно — случайная посл. и случайное начало; состояние в начале окна
+    нулевое, первые `--burn-in` шагов его разгоняют и в лосс не идут (у окна
+    с начала посл. — как на инференсе, только warm-up 99). Соседние шаги
+    оптимизатора видят разные посл., а не 40 кусков одних и тех же 32.
+    """
+    length, total = args.window, train_x.shape[1]
+    running, seen = 0.0, 0
+    for _ in range(steps):
+        index = rng.integers(0, len(train_x), args.batch)
+        starts = rng.integers(0, total - length + 1, args.batch)
+        x = torch.from_numpy(np.stack([np.asarray(train_x[i, a:a + length], dtype=np.float32)
+                                       for i, a in zip(index, starts)])).to(device)
+        y = torch.from_numpy(np.stack([np.asarray(train_y[i, a:a + length], dtype=np.float32)
+                                       for i, a in zip(index, starts)])).to(device)
+        label = torch.clamp(y, -METRIC_CLIP, METRIC_CLIP)
+        weight = label.abs()
+        step = torch.from_numpy(starts).to(device).view(-1, 1) + torch.arange(length, device=device)
+        skip = torch.arange(length, device=device).view(1, -1) < args.burn_in
+        skip = skip & (torch.from_numpy(starts).to(device).view(-1, 1) > 0)
+        keep = (~skip) & (step >= WARMUP)
+        weight = weight * keep.unsqueeze(-1)
+        if seq_weight is not None:
+            weight = weight * torch.from_numpy(
+                seq_weight[index].astype(np.float32)).to(device).view(-1, 1, 1)
+        hiddens = model.zero_state(args.batch, device)
+        prediction, *_ = model(x, *hiddens)
+        loss = weighted_mse(prediction, label, weight)
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
+        scheduler.step()
+        running += float(loss.detach()) * args.batch
+        seen += args.batch
+    return running, seen
+
+
 def sequence_weights(features, index: int = A6_INDEX,
                      low: float = SEQ_WEIGHT_LOW, high: float = SEQ_WEIGHT_HIGH):
     """Вес каждой обучающей последовательности по её волатильности.
@@ -589,6 +634,11 @@ def main(argv=None):
     parser.add_argument('--holdout', type=int, default=20, help='последовательностей на отложку')
     parser.add_argument('--sequences', type=int, default=0, help='0 = все (для смоук-теста)')
     parser.add_argument('--steps-per-sequence', type=int, default=0, help='0 = все 20000')
+    parser.add_argument('--window', type=int, default=0,
+                        help='>0: учить на случайных окнах этой длины из случайных посл. '
+                             '(батч --batch окон, BPTT на всё окно) вместо целых посл.')
+    parser.add_argument('--burn-in', type=int, default=200,
+                        help='--window: первые шагов окна только разгоняют состояние, в лосс не идут')
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--arch', choices=ARCHITECTURES, default='gru',
                         help='архитектура из реестра training/models')
@@ -812,6 +862,19 @@ def main(argv=None):
                                   weight_decay=args.weight_decay)
     batches_per_epoch = max(1, int(np.ceil(len(train_x) / args.batch)))
     chunks_per_batch = int(np.ceil(train_x.shape[1] / args.chunk))
+    if args.window:
+        if (train_t is not None or train_m is not None or horizons or feature_horizons
+                or noise_rng_needed(args) or args.gcorr_weight > 0 or args.ema > 0):
+            raise SystemExit('--window собран только для базового лосса: без учителя, маски, '
+                             'aux, шума, gcorr и EMA весов')
+        if not 0 <= args.burn_in < args.window <= train_x.shape[1]:
+            raise SystemExit('--window: нужно 0 ≤ --burn-in < --window ≤ длины посл.')
+        # «Эпоха» — столько же обучаемых строк, сколько в проходе по целым посл.
+        batches_per_epoch = max(1, int(np.ceil(
+            len(train_x) * train_x.shape[1] / (args.batch * (args.window - args.burn_in)))))
+        chunks_per_batch = 1
+        print(f'окна: {args.window} шагов, разгон {args.burn_in}, {args.batch} окон в батче, '
+              f'{batches_per_epoch} шагов оптимизатора на эпоху', flush=True)
     scheduler = torch.optim.lr_scheduler.OneCycleLR(
         optimizer, max_lr=args.lr, pct_start=0.15,
         total_steps=max(1, args.epochs * batches_per_epoch * chunks_per_batch))
@@ -841,6 +904,10 @@ def main(argv=None):
     for epoch in range(args.epochs):
         order = rng.permutation(len(train_x))
         running, seen = 0.0, 0
+        if args.window:
+            running, seen = train_windows(model, optimizer, scheduler, train_x, train_y,
+                                          seq_weight, rng, batches_per_epoch, args, device)
+            order = order[:0]  # целые посл. в этой эпохе не идут
         for batch_start in range(0, len(order), args.batch):
             index = np.sort(order[batch_start:batch_start + args.batch])
             x = torch.from_numpy(np.array(train_x[index], dtype=np.float32))
