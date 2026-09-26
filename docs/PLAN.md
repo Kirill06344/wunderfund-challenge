@@ -22,7 +22,7 @@
 | ядро | аккаунт | что | ETA | с чем сравнить |
 |---|---|---|---|---|
 | `wnn-lstm96-trval-e12` | uliabzh | LSTM-96, 12 эп., train+valid | ~04:30 | только LB, против L12 0.6533 |
-| `wnn-gru96-trval-e12` | badzhik | GRU-96, 12 эп., train+valid | ~07:30 | только LB (в паре) |
+| `wnn-gru96-trval-e12` | badzhik | GRU-96, 12 эп., train+valid | ~06:45 | только LB (в паре) |
 | `wnn-lstm-2000-h96-do20-e24` | uliabzh | подвыборка, dropout 0.2, 24 эп. | ~03:25 | valid 0.66717 (e24 без dropout), 0.67241 (e12) |
 | `wnn-lstm-2000-h96-wd10` | badzhik | подвыборка, weight decay 0.1, 12 эп. | ~03:30 (был QUEUED) | valid 0.67241, отложка 0.4259 |
 
