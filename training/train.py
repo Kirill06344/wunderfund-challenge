@@ -191,6 +191,61 @@ def feature_statistics(features, stride: int, limit: int = 400):
     return mean.astype(np.float32), scale.astype(np.float32), seen
 
 
+I0_WIDTH = 52  # i0: 22 p, 22 v, 4 dp, 4 dv — колонки 0…51
+DELTA_CLIP = 5.0
+
+
+def future_delta_scales(features, horizons, stride: int, limit: int = 400):
+    """1/std изменения x[t+k] − x[t] по каждой колонке i0 и горизонту: (K·52,).
+
+    Колонки нормированы организаторами каждая по-своему, а их изменения за k
+    шагов различаются ещё сильнее; без нормировки лосс головы взяли бы
+    несколько самых шумных колонок.
+    """
+    square = np.zeros((len(horizons), I0_WIDTH), dtype=np.float64)
+    seen = np.zeros(len(horizons), dtype=np.float64)
+    step = max(1, len(features) // limit) if limit else 1
+    for i in range(0, len(features), step):
+        x = np.asarray(features[i, :, :I0_WIDTH], dtype=np.float32)
+        for j, k in enumerate(horizons):
+            delta = (x[k::stride] - x[:-k:stride][:len(x[k::stride])]).astype(np.float64)
+            square[j] += (delta ** 2).sum(0)
+            seen[j] += len(delta)
+    std = np.sqrt(square / seen[:, None])
+    return np.where(std > 1e-6, 1.0 / np.maximum(std, 1e-6), 1.0).reshape(-1).astype(np.float32)
+
+
+def future_delta_loss(output, x, at: int, chunk: int, horizons, scale,
+                      batch_weight, device):
+    """MSE головы против нормированного x[t+k] − x[t] для колонок i0.
+
+    Хвост, где t+k выходит за последовательность, и warm-up в лосс не идут.
+    Вес строки один на все колонки (не |y|): здесь учим динамику стакана,
+    а не метрику; перевеска последовательностей сохраняется, чтобы голова
+    тянула ствол туда же, куда основной лосс.
+    """
+    steps = x.shape[1]
+    stop = min(at + chunk, steps)
+    rows = torch.arange(at, stop)
+    base = x[:, at:stop, :I0_WIDTH]
+    targets, valid = [], []
+    for k in horizons:
+        ahead = torch.clamp(rows + k, max=steps - 1)
+        targets.append(x[:, ahead, :I0_WIDTH] - base)
+        valid.append((rows + k < steps) & (rows >= WARMUP))
+    target = torch.cat(targets, -1).to(device) * scale
+    target = torch.clamp(target, -DELTA_CLIP, DELTA_CLIP)
+    mask = torch.stack(valid, -1).to(device, torch.float32)          # (T, K)
+    mask = mask.repeat_interleave(I0_WIDTH, -1).unsqueeze(0)          # (1, T, K·52)
+    weight = mask.expand_as(target)
+    if batch_weight is not None:
+        weight = weight * batch_weight
+    total = weight.sum()
+    if total <= 0:
+        return output.sum() * 0.0
+    return (weight * (output - target) ** 2).sum() / total
+
+
 def sequence_weights(features, index: int = A6_INDEX,
                      low: float = SEQ_WEIGHT_LOW, high: float = SEQ_WEIGHT_HIGH):
     """Вес каждой обучающей последовательности по её волатильности.
@@ -569,6 +624,10 @@ def main(argv=None):
     parser.add_argument('--aux-horizons', default='',
                         help='через запятую: учить заодно предсказывать y[t+k], '
                              'головы в граф не попадают')
+    parser.add_argument('--aux-features', default='',
+                        help='через запятую: учить заодно предсказывать изменение '
+                             'признаков i0 x[t+k] − x[t] (52 колонки на горизонт), '
+                             'головы в граф не попадают; несовместимо с --aux-horizons')
     parser.add_argument('--aux-weight', type=float, default=0.3,
                         help='вес вспомогательного лосса относительно основного')
     parser.add_argument('--input-noise', type=float, default=0.0,
@@ -712,6 +771,18 @@ def main(argv=None):
         model.to(device)
         print(f'вспомогательные горизонты {list(horizons)}, вес {args.aux_weight}, '
               f'{N_TARGETS * len(horizons)} выходов только в обучении', flush=True)
+    feature_horizons = tuple(int(h) for h in args.aux_features.split(',') if h.strip())
+    delta_scale = None
+    if feature_horizons:
+        if horizons:
+            raise SystemExit('--aux-features и --aux-horizons вместе не поддерживаются')
+        delta_scale = future_delta_scales(train_x, feature_horizons, args.stats_stride)
+        model.attach_aux(args.hidden, I0_WIDTH * len(feature_horizons))
+        model.to(device)
+        delta_scale = torch.from_numpy(delta_scale).to(device)
+        print(f'предобучающая голова: изменение {I0_WIDTH} признаков i0 через '
+              f'{list(feature_horizons)} шагов, вес {args.aux_weight}, '
+              f'{I0_WIDTH * len(feature_horizons)} выходов только в обучении', flush=True)
     noise_sigma = None
     if args.input_noise > 0:
         mean, scale, rows = feature_statistics(train_x, args.stats_stride)
@@ -820,6 +891,10 @@ def main(argv=None):
                         aux_weight = aux_weight * batch_weight
                     loss = loss + args.aux_weight * weighted_mse(
                         model.last_aux, aux_label, aux_weight)
+                if feature_horizons:
+                    loss = loss + args.aux_weight * future_delta_loss(
+                        model.last_aux, x, at, args.chunk, feature_horizons,
+                        delta_scale, batch_weight, device)
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
