@@ -1,0 +1,7 @@
+note: контроль скринов — valid 0.67241, required 0.49189, LB 0.6449
+extends: ../base/lstm96.yaml
+slug: wnn-lstm-2000-h96-e12
+kaggle:
+  data_slug: wnn-subset-2000b
+train:
+  holdout: 100

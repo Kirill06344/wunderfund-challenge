@@ -1,0 +1,9 @@
+note: AdamW lr 5e-4, betas 0.95/0.9999, wd 1e-4, без шедулера
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-optjs
+train:
+  lr: 5e-4
+  beta1: 0.95
+  beta2: 0.9999
+  weight_decay: 1e-4
+  scheduler: constant

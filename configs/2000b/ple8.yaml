@@ -1,0 +1,5 @@
+note: кусочно-линейный эмбеддинг каждой колонки, 8 квантильных бинов
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-ple8
+train:
+  num_embed: ple8

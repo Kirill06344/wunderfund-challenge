@@ -1,0 +1,45 @@
+"""Шаговый ONNX-граф = torch-модель, и батчевый скорер видит тот же граф."""
+import sys
+
+import numpy as np
+import onnxruntime as ort
+import pytest
+import torch
+
+from conftest import ROOT, make_model
+from training.export import export_onnx
+
+sys.path.insert(0, str(ROOT / 'tools'))
+from score_batch import batchify  # noqa: E402
+
+# EMA-граф и TCN для батча нужны отдельные *_batch.onnx — здесь только шаговые.
+STEP = ['gru', 'lstm', 'lstm-ple', 'lstm-relu', 'lstm-a7', 'res-lstm', 'res-gru']
+
+
+@pytest.mark.parametrize('name', STEP)
+def test_step_graph_matches_torch_and_batchifies(name, tmp_path):
+    model = make_model(name)
+    path = tmp_path / 'model.onnx'
+    export_onnx(model, path, torch.device('cpu'))
+    model.eval()
+    torch.manual_seed(3)
+    x = torch.randn(1, 40, 112)
+    with torch.no_grad():
+        expected = model(x, *model.zero_state(1, 'cpu'))[0][0].numpy()
+
+    session = ort.InferenceSession(str(path), providers=['CPUExecutionProvider'])
+    names = [i.name for i in session.get_inputs()]
+    states = [s.numpy() for s in model.zero_state(1, 'cpu')]
+    rows = []
+    for t in range(40):
+        out = session.run(None, dict(zip(names, [x[:, t:t + 1].numpy(), *states])))
+        rows.append(out[0][0, 0])
+        states = out[1:]
+    np.testing.assert_allclose(np.stack(rows), expected, rtol=1e-4, atol=1e-5)
+
+    batch = ort.InferenceSession(batchify(path), providers=['CPUExecutionProvider'])
+    zeros = [np.repeat(s.numpy(), 2, axis=1) for s in model.zero_state(1, 'cpu')]
+    both = np.concatenate([x.numpy(), x.numpy()])
+    out = batch.run(None, dict(zip(names, [both, *zeros])))[0]
+    np.testing.assert_allclose(out[0], expected, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(out[1], expected, rtol=1e-4, atol=1e-5)

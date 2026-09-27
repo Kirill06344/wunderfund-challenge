@@ -1,0 +1,4 @@
+note: GRU-96×2 + перевеска — напарник LSTM в паре
+extends: lstm96.yaml
+train:
+  arch: gru

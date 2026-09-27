@@ -1,0 +1,42 @@
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from training.models import build  # noqa: E402
+
+# Маленькие версии всех архитектур реестра: тесты проверяют контракт, а не качество.
+SMALL = {
+    'gru': dict(arch='gru', hidden=8, layers=2),
+    'lstm': dict(arch='lstm', hidden=8, layers=2),
+    'lstm-ema': dict(arch='lstm', hidden=8, layers=1, ema_scales=(4.0, 16.0)),
+    'lstm-ple': dict(arch='lstm', hidden=8, layers=1, num_embed='ple3'),
+    'lstm-relu': dict(arch='lstm', hidden=8, layers=1, num_embed='relu2'),
+    'lstm-a7': dict(arch='lstm', hidden=8, layers=1, a7_embed=3, a7_count=5),
+    'res-lstm': dict(arch='res-lstm', hidden=8, layers=2, d_model=6, ffn=8),
+    'res-gru': dict(arch='res-gru', hidden=8, layers=1, d_model=6, ffn=8),
+    'ssm': dict(arch='ssm', hidden=8, layers=1, state_dim=8, memory_out=4),
+    'tcn': dict(arch='tcn', hidden=8, layers=2, kernel=2),
+}
+
+
+def make_model(name):
+    torch.manual_seed(0)
+    spec = dict(SMALL[name])
+    model = build(spec.pop('arch'), **spec)
+    if getattr(model, 'num_embed', ''):
+        k = model.embed_k
+        lo = torch.linspace(-1, 1, k).view(k, 1).repeat(1, 112)
+        model.set_embedding_stats(lo=lo, inv=torch.full((k, 112), 2.0))
+    if getattr(model, 'a7_linear', None) is not None:
+        model.set_embedding_stats(a7_values=torch.linspace(-2, 2, SMALL[name]['a7_count']))
+    return model.eval()
+
+
+@pytest.fixture(params=sorted(SMALL))
+def model_name(request):
+    return request.param

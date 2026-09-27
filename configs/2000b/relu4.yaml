@@ -1,0 +1,5 @@
+note: обучаемый эмбеддинг колонки relu(a·x̂+b), 4 на колонку
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-relu4
+train:
+  num_embed: relu4

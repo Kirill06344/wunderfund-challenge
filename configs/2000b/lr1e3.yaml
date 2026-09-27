@@ -1,0 +1,5 @@
+note: lr 1e-3 (контроль 2e-3)
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-lr1e3
+train:
+  lr: 1e-3

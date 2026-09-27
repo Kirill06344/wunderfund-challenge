@@ -1,0 +1,5 @@
+note: GRU-96 на полном train — напарник в паре L+G (LB пары 0.6552)
+extends: lstm96-seqw.yaml
+slug: wnn-gru96-full-seqw
+train:
+  arch: gru

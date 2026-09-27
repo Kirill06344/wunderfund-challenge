@@ -1,0 +1,7 @@
+note: LSTM-96 на train+valid — половина лучшего сабмита (пара LB 0.6557)
+extends: lstm96-seqw.yaml
+slug: wnn-lstm96-trval-e12
+kaggle:
+  extra_data: [wnn-valid-full]
+train:
+  add_data: /kaggle/input/wnn-valid-full

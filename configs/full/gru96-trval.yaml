@@ -1,0 +1,5 @@
+note: GRU-96 на train+valid — вторая половина лучшего сабмита
+extends: lstm96-trval.yaml
+slug: wnn-gru96-trval-e12
+train:
+  arch: gru

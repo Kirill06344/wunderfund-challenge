@@ -1,0 +1,5 @@
+note: вес посл. × E^-0.5 — valid 0.67145, закрыто
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-en05
+train:
+  seq_weight_energy: 0.5

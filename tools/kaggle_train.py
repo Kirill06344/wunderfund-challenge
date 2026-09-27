@@ -15,6 +15,7 @@ Kaggle-ядро типа `script` — это **один** файл, а обуч�
 к точной версии кода — для верификации топ-8 это строже, чем прежняя
 копипаста файла в ядро.
 
+    .venv/bin/python tools/kaggle_train.py --config configs/2000b/ple8.yaml
     .venv/bin/python tools/kaggle_train.py --slug wnn-gru-trial --epochs 6
     .venv/bin/python tools/kaggle_train.py --slug wnn-gru-trial --fetch-only
 
@@ -44,6 +45,17 @@ KAGGLE = str(ROOT / '.venv' / 'bin' / 'kaggle')
 PACKAGE = ROOT / 'training'
 
 from training.codehash import package_hash  # noqa: E402
+
+
+def safety_gate() -> None:
+    """Не запускать обучение, пока локальные тесты не зелёные (tests/)."""
+    result = subprocess.run([sys.executable, '-m', 'pytest', '-x', '--disable-warnings', str(ROOT / 'tests')],
+                            cwd=ROOT, capture_output=True, text=True)
+    tail = '\n'.join((result.stdout + result.stderr).strip().splitlines()[-15:])
+    if result.returncode:
+        raise SystemExit(f'тесты упали, ядро не запускаю (--skip-tests — на свой риск):\n{tail}')
+    summary = [line for line in tail.splitlines() if 'passed' in line]
+    print(f'тесты: {summary[-1] if summary else tail.splitlines()[-1]}')
 
 
 def run(*args: str, check: bool = True, token: str | None = None) -> str:
@@ -165,6 +177,11 @@ def wait(kernel: str, poll: int, timeout_minutes: int, token: str | None) -> str
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--config', default='',
+                        help='YAML эксперимента (training/config.py): слаг, данные и ключи трейнера')
+    parser.add_argument('--skip-tests', action='store_true', help='не гонять tests/ перед запуском')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='показать слаг, датасеты и ключи ядра и выйти, ничего не заливая')
     parser.add_argument('--slug', default='wnn-gru-trial')
     parser.add_argument('--user', default='badzhik', help='владелец данных и кода')
     parser.add_argument('--runner-user', default=None,
@@ -193,6 +210,17 @@ def main():
     parser.add_argument('--fetch-only', action='store_true', help='только забрать результат')
     args = parser.parse_args()
 
+    config = None
+    if args.config:
+        from training.config import load_config
+        config = load_config(Path(args.config))
+        kaggle = config['kaggle']
+        args.slug = config['slug']
+        args.data_slug = kaggle.get('data_slug', args.data_slug)
+        args.extra_data = list(kaggle.get('extra_data', [])) + args.extra_data
+        args.entry = kaggle.get('entry', args.entry)
+        args.timeout_minutes = kaggle.get('timeout_minutes', args.timeout_minutes)
+
     if bool(args.runner_user) != bool(args.runner_token):
         raise SystemExit('--runner-user и --runner-token задаются только вместе')
     runner = args.runner_user or args.user
@@ -202,8 +230,13 @@ def main():
     folder = ROOT / 'runs' / 'kernels' / args.slug
 
     if not args.fetch_only:
-        digest = upload_code(args.user, args.code_slug, folder.parent / f'{args.slug}-code',
-                             token)
+        if not args.skip_tests:
+            safety_gate()
+        if args.dry_run:
+            digest = package_hash(PACKAGE)
+        else:
+            digest = upload_code(args.user, args.code_slug, folder.parent / f'{args.slug}-code',
+                                 token)
         extra = shlex.split(args.extra)
         # Ключ, заданный в --extra, вытесняет умолчание, а не дублирует его.
         # Раньше в ядре читалось `--seed 1 … --seed 2` и `--chunk 512 … --chunk 2048`:
@@ -214,7 +247,15 @@ def main():
             ('--chunk', str(args.chunk)), ('--lr', str(args.lr)),
             ('--holdout', str(args.holdout)), ('--seed', str(args.seed)),
         ] + ([('--arch', args.arch)] if args.arch else [])
-        if args.entry == 'training.train':
+        if config is not None:
+            if args.extra:
+                raise SystemExit('--config и --extra вместе не используются: всё — в YAML')
+            from training.config import train_argv
+            from training.train import build_parser
+            train_args = ['--data', f'/kaggle/input/{args.data_slug}',
+                          '--out', '/kaggle/working/model',
+                          *train_argv(build_parser(), config['train'])]
+        elif args.entry == 'training.train':
             train_args = ['--data', f'/kaggle/input/{args.data_slug}',
                           '--out', '/kaggle/working/model']
             for flag, value in defaults:
@@ -223,6 +264,15 @@ def main():
         else:
             train_args = ['--out', '/kaggle/working/model']
         train_args += ['--require-gpu', '--expect-code-hash', digest] + extra
+        if args.dry_run:
+            print(f'ядро {kernel}\nданные {[args.data_slug, *args.extra_data]}\n'
+                  f'точка входа {args.entry}\nключи {" ".join(train_args)}')
+            return
+        if config is not None:
+            import yaml
+            out.mkdir(parents=True, exist_ok=True)
+            (out / 'config.yaml').write_text(yaml.safe_dump(config, allow_unicode=True,
+                                                            sort_keys=False))
         build_kernel(folder, runner, args.user, args.slug, args.data_slug, args.code_slug,
                      train_args, args.extra_data, args.entry)
         print(run('kernels', 'push', '-p', str(folder), token=token))

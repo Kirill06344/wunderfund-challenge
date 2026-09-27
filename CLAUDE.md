@@ -113,7 +113,9 @@ NUMEXPR_NUM_THREADS=1` **до** импорта numpy, плюс ORT `SessionOptio
 ## Карта файлов
 
 Наше: `CLAUDE.md`, `PITFALLS.md`, `docs/` (`RESULTS.md`, `PLAN.md`, `RUNBOOK.md`),
-`.venv`, `training/` (пакет: `train.py`, `models/` — реестр архитектур),
+`.venv`, `training/` (пакет: `train.py` — CLI и эпоха, `data.py`, `losses.py`, `loops.py`,
+`export.py`, `config.py` — YAML, `online.py`, `models/` — реестр архитектур),
+`configs/` (YAML на прогон), `tests/` (pytest: причинность, экспорт, метрика, конфиги),
 `scripts/01_subset.sh … 04_candidate.sh`
 (шаги цикла) и `tools/`: `bench_latency.py` (мкс/строку под 1 vCPU),
 `score_subset.py` / `score_batch.py` (построчный и батчевый скореры),
