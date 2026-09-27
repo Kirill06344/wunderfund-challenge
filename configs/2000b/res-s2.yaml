@@ -1,0 +1,5 @@
+note: residual, сид 2 — против ctl-s2 (0.67133 / 0.49081 / 0.45705)
+extends: res.yaml
+slug: wnn-res-2000-l96d64-s2
+train:
+  seed: 2
