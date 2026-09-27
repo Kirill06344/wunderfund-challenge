@@ -10,9 +10,9 @@
 (как `rnn_multiplier`), а FFN добавляет нелинейность на шаге без памяти.
 Голый стек из 3 слоёв у нас проигрывал (docs/results/training.md), этот — не проверялся.
 
-RMSNorm написан руками (Pow/ReduceMean/Sqrt): `nn.RMSNorm` в opset 17
-не экспортируется, а своего Reshape здесь нет — батчевый скорер делает оси
-графа динамическими без зашитых форм.
+RMSNorm написан руками: `nn.RMSNorm` в opset 17 не экспортируется. Форма записи
+подобрана под слияние узлов в ORT (такт — узлы, а не FLOPs, docs/results/latency.md);
+своего Reshape нет — батчевый скорер делает оси графа динамическими без зашитых форм.
 """
 from __future__ import annotations
 
@@ -30,7 +30,9 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(width))
 
     def forward(self, x):
-        return x * torch.rsqrt((x * x).mean(-1, keepdim=True) + self.eps) * self.weight
+        # Pow → ReduceMean → Add → Sqrt → Div: ровно этот шаблон ORT сворачивает в один
+        # узел SimplifiedLayerNormalization (с rsqrt и x·x — шесть узлов на норму).
+        return x / torch.sqrt(x.pow(2).mean(-1, keepdim=True) + self.eps) * self.weight
 
 
 class ResidualBlock(nn.Module):
@@ -97,7 +99,11 @@ class ResidualStack(StackBase):
                 z, h = block.rnn(z, states[i])
                 outgoing.append(h)
             x = x + block.proj(z)
-            value, gate = block.up(block.norm2(x)).chunk(2, -1)
+            # Два матмула с постоянными срезами весов вместо chunk: chunk в графе —
+            # Shape/Gather/Slice на каждом шаге, срез параметра сворачивается в константу.
+            z, half = block.norm2(x), block.down.in_features
+            value = nn.functional.linear(z, block.up.weight[:half], block.up.bias[:half])
+            gate = nn.functional.linear(z, block.up.weight[half:], block.up.bias[half:])
             x = x + block.down(value * nn.functional.silu(gate))
         return self.reg_head(x), outgoing
 
