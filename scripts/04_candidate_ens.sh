@@ -5,6 +5,7 @@
 #   scripts/04_candidate_ens.sh <имя> <slug>[:stem] <slug>[:stem] [...]
 #       stem — model_last (по умолчанию), model или model_ema
 #   FORCE=1 scripts/04_candidate_ens.sh …   — по такту только предупредить
+#   QUANT=int8 scripts/04_candidate_ens.sh … — квантовать склеенный граф (quantize_dynamic)
 #
 # Один граф вместо нескольких `session.run` на строку: пара через два вызова
 # (solution_ens.py) стоила 61.83 мкс, склеенная — 55 (docs/results/ensembles.md).
@@ -13,6 +14,10 @@
 #
 # Сверка: построчный путь склеенного графа через solution.py против среднего
 # батчевых прогонов участников (для моделей с EMA-входом — их *_batch.onnx).
+# С QUANT=int8 сверка проводки идёт по fp32-графу, затем граф квантуется, и
+# расхождение int8 с fp32 печатается отдельно: побитового совпадения у int8 нет,
+# а его качество честно меряется только построчно (масштаб активаций динамический).
+# Штраф склейки — кэш: веса >1 МБ не лезут в L2, int8 это снимает (results/ensembles.md).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="$ROOT/.venv/bin/python"
@@ -58,6 +63,37 @@ echo
 echo "=== 1/4 склеенный граф построчно против среднего батчевых прогонов ==="
 "$PY" "$ROOT/tools/check_ensemble_equiv.py" --solution "$CAND/solution.py" \
     "${BATCH[@]}" --sequences 5 | tail -7
+
+if [ "${QUANT:-}" = int8 ]; then
+    echo
+    echo "=== int8: квантование склеенного графа ==="
+    mv "$CAND/model.onnx" "$CAND/model_fp32.onnx"
+    "$PY" - "$CAND" <<'PYEOF'
+import sys
+from pathlib import Path
+import numpy as np
+import onnxruntime as ort
+from onnxruntime.quantization import QuantType, quantize_dynamic
+cand = Path(sys.argv[1])
+quantize_dynamic(str(cand / 'model_fp32.onnx'), str(cand / 'model.onnx'), weight_type=QuantType.QInt8)
+# Расхождение на 2000 случайных шагах одной последовательности: оценка, а не сверка.
+sess = [ort.InferenceSession(str(cand / f), providers=['CPUExecutionProvider'])
+        for f in ('model_fp32.onnx', 'model.onnx')]
+names = [i.name for i in sess[0].get_inputs() if i.name != 'features']
+outs = ['prediction'] + ['next_' + n for n in names]
+states = [[np.zeros(tuple(i.shape), np.float32) for i in s.get_inputs() if i.name != 'features'] for s in sess]
+rng = np.random.default_rng(0); gap = 0.0; preds = [[], []]
+for t in range(2000):
+    x = rng.normal(size=(1, 1, 112)).astype(np.float32)
+    for k in range(2):
+        o = sess[k].run(outs, {'features': x, **dict(zip(names, states[k]))})
+        states[k] = o[1:]; preds[k].append(o[0][0, 0])
+a, b = np.array(preds[0]), np.array(preds[1])
+print(f'int8 против fp32 на 2000 шагах шума: max|Δ| {np.abs(a - b).max():.4f}, '
+      f'corr {np.corrcoef(a[:, 0], b[:, 0])[0, 1]:.5f}; вес {(cand / "model.onnx").stat().st_size // 1024} КБ')
+PYEOF
+    rm "$CAND/model_fp32.onnx"
+fi
 
 echo
 echo "=== 2/4 латентность: baseline и кандидат в одном сеансе ==="
