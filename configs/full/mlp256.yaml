@@ -1,0 +1,12 @@
+note: MLP 256×64 на EMA 8/28/150/1250, полный train — третий участник к паре L+G (в скрине тройка даёт +0.0019)
+extends: ../base/lstm96.yaml
+slug: wnn-mlp256-full
+kaggle:
+  data_slug: wnn-subset-10607b
+  timeout_minutes: 600
+train:
+  arch: mlp
+  hidden: 256
+  layers: 2
+  ema_scales: '8,28,150,1250'
+  holdout: 200
