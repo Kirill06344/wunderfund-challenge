@@ -153,7 +153,8 @@ def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> 
     for _ in range(40):
         time.sleep(15)
         now = run('datasets', 'files', '-v', dataset, check=False, token=token)
-        if now != before and 'src.zip' in now:
+        # Kaggle распаковывает архив при обработке: в списке `src/…`, а не `src.zip`.
+        if now != before and ('src/' in now or 'src.zip' in now):
             break
     else:
         raise SystemExit(f'{dataset}: новая версия не видна за 10 мин')
@@ -296,6 +297,9 @@ def main():
     if not args.dry_run:
         out.mkdir(parents=True, exist_ok=True)
         sys.stdout = Tee(sys.stdout, out / 'train.log')
+        # И stderr: SystemExit с причиной падения печатается туда, а запуск из
+        # очереди идёт с выводом в /dev/null — без этого он умирал молча.
+        sys.stderr = Tee(sys.stderr, out / 'train.log')
 
     if not args.fetch_only:
         if not args.skip_tests:
