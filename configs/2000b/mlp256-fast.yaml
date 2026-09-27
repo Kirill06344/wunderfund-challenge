@@ -1,0 +1,5 @@
+note: MLP256 + EMA 3 — без спана 8 было −0.004, свежая динамика важна
+extends: mlp256.yaml
+slug: wnn-mlp-2000-256-fast
+train:
+  ema_scales: '3,8,28,150,1250'

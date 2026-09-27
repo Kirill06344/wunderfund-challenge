@@ -1,0 +1,5 @@
+note: MLP256 + EMA 5000 и 20000 (почти среднее с начала посл.)
+extends: mlp256.yaml
+slug: wnn-mlp-2000-256-long2
+train:
+  ema_scales: '8,28,150,1250,5000,20000'
