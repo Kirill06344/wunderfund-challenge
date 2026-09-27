@@ -27,7 +27,7 @@ from pathlib import Path
 import yaml
 
 SECTIONS = {'extends', 'slug', 'note', 'kaggle', 'train'}
-KAGGLE_KEYS = {'data_slug', 'extra_data', 'entry', 'timeout_minutes', 'runner_user'}
+KAGGLE_KEYS = {'data_slug', 'extra_data', 'entry', 'timeout_minutes'}
 # Ключи трейнера, которые ставит сам запуск, а не эксперимент.
 LAUNCH_ONLY = {'data', 'out', 'require_gpu', 'expect_code_hash', 'config'}
 

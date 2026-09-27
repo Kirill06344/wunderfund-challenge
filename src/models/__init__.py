@@ -33,8 +33,10 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
             raise ValueError('mlp: только --hidden, --layers, --ema-scales, --dropout')
         return MLPStack(hidden=hidden, layers=layers, ema_scales=ema_scales, dropout=dropout)
     if arch in ('res-lstm', 'res-gru'):
-        if ema_scales or head_hidden or dropout:
-            raise ValueError(f'{arch}: без --ema-scales/--head-hidden/--dropout')
+        if ema_scales or head_hidden or dropout or standardize:
+            # standardize свернуть некуда: у res нет общего с RNN first_linear, и
+            # экспорт упал бы уже после обучения.
+            raise ValueError(f'{arch}: без --ema-scales/--head-hidden/--dropout/--standardize')
         return ResidualStack(cell=arch[4:], hidden=hidden, layers=layers,
                              standardize=standardize, num_embed=num_embed,
                              a7_embed=a7_embed, a7_count=a7_count, **extra)

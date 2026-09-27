@@ -84,6 +84,27 @@ def run(*args: str, check: bool = True, token: str | None = None) -> str:
     return output
 
 
+ACTIVE = ROOT / 'runs' / '.kaggle' / 'active'
+
+
+def queued_kernels(token: str | None) -> list[str]:
+    """Наши ядра, которые ещё не стартовали. Завершённые и пропавшие вычищаются.
+
+    Ядро читает код из датасета в момент старта, а не отправки: новая версия,
+    залитая, пока другое ядро ждёт в очереди, достанется ему, и проверка хэша
+    его уронит (27.09 так едва не потеряли прогон). RUNNING — уже смонтировано.
+    """
+    waiting = []
+    for entry in sorted(ACTIVE.glob('*')) if ACTIVE.exists() else []:
+        kernel = entry.read_text().strip()
+        status = run('kernels', 'status', kernel, check=False, token=token).lower()
+        if 'queued' in status:
+            waiting.append(kernel)
+        elif 'running' not in status:
+            entry.unlink()
+    return waiting
+
+
 def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> str:
     """Залить пакет `src/` приватным датасетом. Возвращает его хэш.
 
@@ -104,6 +125,10 @@ def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> 
     if marker.exists() and marker.read_text() == digest:
         print(f'код не менялся: {dataset}, хэш пакета {digest}')
         return digest
+    waiting = queued_kernels(token)
+    if waiting:
+        raise SystemExit(f'код изменился ({digest}), а в очереди ядра {waiting}: новая версия '
+                         f'досталась бы им и уронила проверку хэша. Дождаться их старта.')
     before = run('datasets', 'files', '-v', dataset, check=False, token=token)
     if staging.exists():
         shutil.rmtree(staging)
@@ -175,9 +200,17 @@ def build_kernel(folder: Path, runner: str, owner: str, slug: str, data_slug: st
     }, indent=2))
 
 
-def wait(kernel: str, poll: int, timeout_minutes: int, token: str | None) -> str:
+def wait(kernel: str, poll: int, timeout_minutes: int, token: str | None,
+         requeue=None, requeue_minutes: int = 0) -> str:
+    """Ждать конца ядра. Зависшее в QUEUED дольше `requeue_minutes` — `requeue()`.
+
+    27.09 ядра трижды стояли в QUEUED по 25+ минут при свободных слотах и
+    стартовали сразу после удаления и повторной отправки. Два слота у нас
+    никогда не заняты больше чем двумя своими запусками, так что долгий QUEUED —
+    зависание, а не очередь; повтор стоит только места в очереди.
+    """
     deadline = time.time() + timeout_minutes * 60
-    last = ''
+    last, queued_since, retries = '', None, 0
     while time.time() < deadline:
         status = run('kernels', 'status', kernel, check=False, token=token).strip()
         if status != last:
@@ -186,6 +219,17 @@ def wait(kernel: str, poll: int, timeout_minutes: int, token: str | None) -> str
         lowered = status.lower()
         if 'complete' in lowered or 'error' in lowered or 'cancel' in lowered:
             return status
+        if 'queued' in lowered:
+            queued_since = queued_since or time.time()
+            if (requeue and requeue_minutes and retries < 2
+                    and time.time() - queued_since > requeue_minutes * 60):
+                retries += 1
+                print(f'[{time.strftime("%H:%M:%S")}] QUEUED дольше {requeue_minutes} мин — '
+                      f'удаляю и отправляю заново (попытка {retries})', flush=True)
+                requeue()
+                queued_since, last = None, ''
+        else:
+            queued_since = None
         time.sleep(poll)
     raise SystemExit(f'ядро не завершилось за {timeout_minutes} мин: {last}')
 
@@ -220,6 +264,8 @@ def main():
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--extra', default='',
                         help='ключи src.train как есть, напр. "--standardize --ema 0.999"')
+    parser.add_argument('--requeue-minutes', type=int, default=20,
+                        help='QUEUED дольше — удалить ядро и отправить заново (0 — не трогать)')
     parser.add_argument('--poll', type=int, default=30)
     parser.add_argument('--timeout-minutes', type=int, default=90)
     parser.add_argument('--fetch-only', action='store_true', help='только забрать результат')
@@ -294,9 +340,21 @@ def main():
                                                             sort_keys=False))
         build_kernel(folder, runner, args.user, args.slug, args.data_slug, args.code_slug,
                      train_args, args.extra_data, args.entry)
-        print(run('kernels', 'push', '-p', str(folder), token=token))
-        time.sleep(10)  # статус появляется не мгновенно
-        status = wait(kernel, args.poll, args.timeout_minutes, token)
+        def push():
+            print(run('kernels', 'push', '-p', str(folder), token=token))
+            time.sleep(10)  # статус появляется не мгновенно
+
+        def requeue():
+            run('kernels', 'delete', '-y', kernel, check=False, token=token)
+            time.sleep(10)
+            push()
+
+        push()
+        ACTIVE.mkdir(parents=True, exist_ok=True)
+        (ACTIVE / args.slug).write_text(kernel)
+        status = wait(kernel, args.poll, args.timeout_minutes, token,
+                      requeue=requeue, requeue_minutes=args.requeue_minutes)
+        (ACTIVE / args.slug).unlink(missing_ok=True)
         if 'error' in status.lower():
             print(run('kernels', 'output', kernel, '-p', str(out), check=False, token=token))
             raise SystemExit(f'ядро упало: {status}')
