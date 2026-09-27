@@ -12,7 +12,7 @@
 # и падает с «expected one argument» (на `--seq-weight` так и вышло 22.09).
 #
 # Отложку меньше 100 не ставить: на 20 последовательностях она соврала —
-# ставила худшую модель выше лучшей (docs/RESULTS.md).
+# ставила худшую модель выше лучшей (docs/results/training.md).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="$ROOT/.venv/bin/python"

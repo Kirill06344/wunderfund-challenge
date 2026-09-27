@@ -1,4 +1,4 @@
-"""Сбор чисел прогона в таблицу docs/RESULTS.md.
+"""Сбор чисел прогона в таблицу экспериментов docs/results/training.md.
 
 Руками такие таблицы неизбежно расходятся с логами: перепутанная эпоха или
 не та строка valid обесценивают всё сравнение. Поэтому строка собирается из
@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS = ROOT / 'docs' / 'RESULTS.md'
+RESULTS = ROOT / 'docs' / 'results' / 'training.md'
 TABLE_MARKER = '| прогон | посл. (train/отлож.) |'
 
 
@@ -51,7 +51,7 @@ def main():
     parser.add_argument('--us-per-row', type=float, default=None, help='из bench_latency.py')
     parser.add_argument('--sequences', default=None,
                         help='«train/отложка», если их нет в training_log.json')
-    parser.add_argument('--write', action='store_true', help='вписать в docs/RESULTS.md')
+    parser.add_argument('--write', action='store_true', help='вписать в docs/results/training.md')
     args = parser.parse_args()
 
     run = Path(args.run)

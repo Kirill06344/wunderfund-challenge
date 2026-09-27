@@ -5,7 +5,7 @@
 #                           ^slug        ^best (по умолчанию), last или ema
 #
 # Латентность меряется вместе с baseline в одном сеансе: абсолютные мкс/строку
-# зависят от такта процессора, сравнивать можно только отношение (RESULTS.md §3).
+# зависят от такта процессора, сравнивать можно только отношение (docs/results/latency.md).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="$ROOT/.venv/bin/python"
@@ -32,7 +32,7 @@ BATCH="${MODEL%.onnx}_batch.onnx"
 # IOBinding, и 23.09 выяснилось, что дело было в вызове: тот же граф
 # `full-seqw` прошёл 40:37 через IOBinding и 25:51 через `session.run`.
 # В кластере IOBinding самый тяжёлый граф как раз самый дешёвый на мкс
-# (1.65 против 1.95), то есть стены по весу в данных нет (RESULTS §3).
+# (1.65 против 1.95), то есть стены по весу в данных нет (docs/results/latency.md).
 SIZE=$(stat -c%s "$MODEL")
 echo "вес графа: $SIZE байт ($((SIZE / 1024)) КБ)"
 
@@ -85,4 +85,4 @@ echo "=== 4/4 сборка и самопроверка архива ==="
 
 echo
 echo "архив: $ZIP — отправлять руками через сайт соревнования"
-echo "дальше: записать результат — tools/collect_result.py (см. docs/RUNBOOK.md §7)"
+echo "дальше: записать результат — tools/collect_result.py (см. docs/runbook.md §7)"

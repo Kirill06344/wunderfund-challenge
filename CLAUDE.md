@@ -1,8 +1,8 @@
 # CLAUDE.md — Alfa Connectome (Wunder Fund ML competition)
 
-Цикл итерации `scripts/01…04` — [docs/RUNBOOK.md](docs/RUNBOOK.md), числа —
-[docs/RESULTS.md](docs/RESULTS.md), что дальше — [docs/PLAN.md](docs/PLAN.md),
-грабли — [PITFALLS.md](PITFALLS.md), вендорское — `docs/vendor/`, `METRIC.md`,
+Вход в документацию — [docs/README.md](docs/README.md): цикл итерации —
+[docs/runbook.md](docs/runbook.md), числа по темам — [docs/results/](docs/results/README.md),
+что дальше — [docs/plan.md](docs/plan.md), грабли — [docs/pitfalls.md](docs/pitfalls.md), вендорское — `docs/vendor/`, `METRIC.md`,
 `utils.py`. **Здесь только стабильная постановка**, в пределах ~150 строк.
 
 ## Задача
@@ -83,7 +83,7 @@ ZIP (≤20 МБ), `solution.py` в корне, класс `PredictionModel()` б
 от 25 до 56 минут. Правило: **локальная проекция × 2.65 ≤ 60 мин → ≤22 локальных
 минут ≤32.6 мкс/строку**, то есть не медленнее baseline. Качество искать при том
 же бюджете FLOPs (квантизация, дешёвые признаки, другая архитектура), а не
-размером сети; 20 МБ не связывает, упрёмся в такт. [PITFALLS §1](PITFALLS.md).
+размером сети; 20 МБ не связывает, упрёмся в такт. [pitfalls §1](docs/pitfalls.md).
 
 Потоки глушить явно (шаблон — `baseline/solution.py`): `OMP/OPENBLAS/MKL/
 NUMEXPR_NUM_THREADS=1` **до** импорта numpy, плюс ORT `SessionOptions`:
@@ -112,7 +112,8 @@ NUMEXPR_NUM_THREADS=1` **до** импорта numpy, плюс ORT `SessionOptio
 
 ## Карта файлов
 
-Наше: `CLAUDE.md`, `PITFALLS.md`, `docs/` (`RESULTS.md`, `PLAN.md`, `RUNBOOK.md`),
+Наше: `CLAUDE.md`, `docs/` (`README.md` — вход, `plan.md`, `runbook.md`, `pitfalls.md`,
+`results/` — числа по темам, `archive/`),
 `.venv`, `training/` (пакет: `train.py` — CLI и эпоха, `data.py`, `losses.py`, `loops.py`,
 `export.py`, `config.py` — YAML, `online.py`, `models/` — реестр архитектур),
 `configs/` (YAML на прогон), `tests/` (pytest: причинность, экспорт, метрика, конфиги),
@@ -121,7 +122,7 @@ NUMEXPR_NUM_THREADS=1` **до** импорта numpy, плюс ORT `SessionOptio
 `score_subset.py` / `score_batch.py` (построчный и батчевый скореры),
 `check_batch_equiv.py` (сверка двух), `make_subset.py`, `kaggle_upload.py`
 (приватная заливка), `kaggle_train.py` (ядро), `make_submission.py` (ZIP),
-`collect_result.py` (строка в RESULTS.md).
+`collect_result.py` (строка в `docs/results/training.md`).
 Вендорское, **не трогаем**: `README.md`, `METRIC.md`, `docs/vendor/`,
 `utils.py` (`DataPoint`, `FEATURE_COLUMNS`, скореры), `baseline/`, `datasets/`.
 Доки организаторов переехали в `docs/vendor/`, поэтому ссылки внутри вендорского
@@ -168,4 +169,4 @@ int8, вся пост-обработка выхода. Ансамбль изме
 +0.0006…+0.0021: остаток ошибки у всех наших моделей общий (корреляции
 прогнозов 0.97…0.98), то есть мы ограничены смещением, а не разбросом.
 
-**С чего начинать — [docs/PLAN.md](docs/PLAN.md), раздел «С чего начать».**
+**С чего начинать — [docs/plan.md](docs/plan.md), раздел «Сейчас».**
