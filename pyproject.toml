@@ -1,0 +1,8 @@
+# Только для локальных инструментов разработки: скоринг живёт на requirements.txt.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -ra"
+filterwarnings = [
+    "ignore:Exporting a model to ONNX with a batch_size other than 1",
+    "ignore::torch.jit.TracerWarning",
+]

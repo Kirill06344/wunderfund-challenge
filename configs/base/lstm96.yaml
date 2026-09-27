@@ -1,0 +1,11 @@
+note: LSTM-96×2 + перевеска по std a6 — лучшая одиночная (LB 0.6533 на полном train)
+train:
+  arch: lstm
+  hidden: 96
+  layers: 2
+  seq_weight: true
+  epochs: 12
+  batch: 32
+  chunk: 512
+  lr: 2e-3
+  seed: 1

@@ -1,0 +1,7 @@
+note: residual 2 блока, LSTM-96 внутри, поток 64, FFN 256
+extends: ../base/res-lstm.yaml
+slug: wnn-res-2000-l96d64
+kaggle:
+  data_slug: wnn-subset-2000b
+train:
+  holdout: 100

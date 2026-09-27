@@ -33,8 +33,17 @@
 
 ## 3. Обучение (Kaggle T4, ~1.1 мин на эпоху на 1900 посл.)
 
-    .venv/bin/python tools/kaggle_train.py --slug wnn-gru-2000 \
-        --data-slug wnn-subset-2000 --epochs 12 --batch 32 --holdout 100
+Эксперимент — это YAML в `configs/` (формат — `training/config.py`,
+раскладка — `configs/README.md`). Новый скрин на подвыборке — копия
+`configs/2000b/ctl.yaml` с одним отличием:
+
+    .venv/bin/python tools/kaggle_train.py --config configs/2000b/ple8.yaml --dry-run
+    .venv/bin/python tools/kaggle_train.py --config configs/2000b/ple8.yaml
+
+`--dry-run` печатает слаг, датасеты и ключи ядра, ничего не заливая. Перед
+заливкой всегда идёт `pytest` по `tests/` (~1 с): красные тесты — ядро не
+запускается (`--skip-tests` — только осознанно). Разрешённый конфиг ложится
+в `runs/<slug>/config.yaml`.
 
 Сам соберёт ядро, отправит, дождётся и скачает результат в
 `runs/<slug>/model/`. Смотреть вживую — https://www.kaggle.com/badzhik/code
@@ -46,7 +55,7 @@
 просто не создалось. Два параллельных прогона идут с полной скоростью
 (10.1 и 10.6 мин против 13.5 у одиночного), так что два — рабочий режим.
 
-Ключи тренера передаются как есть через `--extra`:
+Старый путь без конфига ещё работает — ключи тренера как есть через `--extra`:
 
     .venv/bin/python tools/kaggle_train.py --slug wnn-gru-2000-h144 \
         --data-slug wnn-subset-2000 --epochs 12 --holdout 100 \
@@ -110,6 +119,8 @@
 
 | | |
 |---|---|
+| эксперименты | `configs/<группа>/<имя>.yaml` |
+| тесты контракта | `tests/` (`.venv/bin/python -m pytest`) |
 | подвыборки | `data/subset_<N>/` (в git не попадают) |
 | прогоны обучения | `runs/<slug>/model/` |
 | логи valid | `runs/valid_*.log` |

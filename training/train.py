@@ -97,8 +97,11 @@ from training.loops import evaluate, noise_rng_needed, set_seeds, train_windows
 
 
 
-def main(argv=None):
+def build_parser() -> argparse.ArgumentParser:
+    """Все ключи трейнера. Их же принимает YAML-конфиг (`training/config.py`)."""
     parser = argparse.ArgumentParser()
+    parser.add_argument('--config', default='',
+                        help='YAML эксперимента: ключи трейнера в секции train; CLI перекрывает')
     parser.add_argument('--data', default='/kaggle/input/wnn-subset-200',
                         help='папка с features.npy/targets.npy')
     parser.add_argument('--out', default='/kaggle/working/model')
@@ -202,7 +205,18 @@ def main(argv=None):
                         help='падать, если CUDA недоступна (ставит kaggle_train.py)')
     parser.add_argument('--expect-code-hash', default='',
                         help='падать, если пакет не той версии (ставит kaggle_train.py)')
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
     args = parser.parse_args(argv)
+    if args.config:
+        # Конфиг задаёт умолчания, явные ключи командной строки их перекрывают.
+        from training.config import load_config, parser_defaults
+        config = load_config(Path(args.config))
+        parser.set_defaults(**parser_defaults(parser, config['train']))
+        args = parser.parse_args(argv)
 
     ema_scales = tuple(float(s) for s in args.ema_scales.replace(',', ' ').split())
     if ema_scales and args.standardize:

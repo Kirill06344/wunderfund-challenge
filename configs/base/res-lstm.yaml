@@ -1,0 +1,6 @@
+note: residual-блоки (pre-norm, LSTM-96 внутри, FFN с GLU), поток 64
+extends: lstm96.yaml
+train:
+  arch: res-lstm
+  d_model: 64
+  ffn: 256

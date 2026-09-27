@@ -1,0 +1,8 @@
+note: LSTM-96 на полном train — valid 0.68163, LB 0.6533
+extends: ../base/lstm96.yaml
+slug: wnn-lstm96-full-seqw
+kaggle:
+  data_slug: wnn-subset-10607b
+  timeout_minutes: 300
+train:
+  holdout: 200

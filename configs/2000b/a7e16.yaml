@@ -1,0 +1,5 @@
+note: a7 как категория (one-hot ближайшего значения) → 16
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-a7e16
+train:
+  a7_embed: 16
