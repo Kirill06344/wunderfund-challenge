@@ -1,0 +1,5 @@
+note: MLP 256×64 на трёх EMA (28/150/1250) — вход 448 вместо 560
+extends: mlp256.yaml
+slug: wnn-mlp-2000-256-ema3
+train:
+  ema_scales: '28,150,1250'

@@ -1,0 +1,5 @@
+note: MLP 256×64 (в 2.5 раза меньше умножений, чем 512×128) — дешёвый третий участник
+extends: mlp.yaml
+slug: wnn-mlp-2000-256-ema4
+train:
+  hidden: 256
