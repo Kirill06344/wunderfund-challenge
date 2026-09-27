@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from .base import N_FEATURES, N_TARGETS, SplitHead, StackBase
 from .recurrent import CELLS, RecurrentStack
+from .mlp import MLPStack
 from .residual import ResidualStack
 from .ssm import SSMStack, diagonal_scan
 from .tcn import TCNStack, ZeroStateWrapper
 
-ARCHITECTURES = ('gru', 'lstm', 'ssm', 'ssm-lstm', 'tcn', 'res-lstm', 'res-gru')
+ARCHITECTURES = ('gru', 'lstm', 'ssm', 'ssm-lstm', 'tcn', 'res-lstm', 'res-gru', 'mlp')
 
 
 def build(arch: str, hidden: int, layers: int, standardize: bool = False,
@@ -27,6 +28,10 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
                               standardize=standardize, ema_scales=ema_scales,
                               head_hidden=head_hidden, dropout=dropout,
                               num_embed=num_embed, a7_embed=a7_embed, a7_count=a7_count)
+    if arch == 'mlp':
+        if standardize or head_hidden or num_embed or a7_embed or extra:
+            raise ValueError('mlp: только --hidden, --layers, --ema-scales, --dropout')
+        return MLPStack(hidden=hidden, layers=layers, ema_scales=ema_scales, dropout=dropout)
     if arch in ('res-lstm', 'res-gru'):
         if ema_scales or head_hidden or dropout:
             raise ValueError(f'{arch}: без --ema-scales/--head-hidden/--dropout')
@@ -48,6 +53,6 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
     raise ValueError(f'неизвестная архитектура {arch!r}, есть {ARCHITECTURES}')
 
 
-__all__ = ['ARCHITECTURES', 'N_FEATURES', 'N_TARGETS', 'RecurrentStack', 'ResidualStack',
+__all__ = ['ARCHITECTURES', 'MLPStack', 'N_FEATURES', 'N_TARGETS', 'RecurrentStack', 'ResidualStack',
            'SSMStack', 'SplitHead', 'StackBase', 'TCNStack', 'ZeroStateWrapper', 'build',
            'diagonal_scan']

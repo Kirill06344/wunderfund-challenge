@@ -43,3 +43,25 @@ def test_step_graph_matches_torch_and_batchifies(name, tmp_path):
     out = batch.run(None, dict(zip(names, [both, *zeros])))[0]
     np.testing.assert_allclose(out[0], expected, rtol=1e-4, atol=1e-5)
     np.testing.assert_allclose(out[1], expected, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize('name', ['lstm-ema', 'mlp'])
+def test_step_graph_with_ema_state_matches_torch(name, tmp_path):
+    """EMA-состояние — вход/выход шагового графа наравне со скрытыми; батчем такие не гоняют."""
+    model = make_model(name)
+    path = tmp_path / 'model.onnx'
+    export_onnx(model, path, torch.device('cpu'))
+    model.eval()
+    torch.manual_seed(4)
+    x = torch.randn(1, 40, 112)
+    with torch.no_grad():
+        expected = model(x, *model.zero_state(1, 'cpu'))[0][0].numpy()
+    session = ort.InferenceSession(str(path), providers=['CPUExecutionProvider'])
+    names = [i.name for i in session.get_inputs()]
+    states = [s.numpy() for s in model.zero_state(1, 'cpu')]
+    rows = []
+    for t in range(40):
+        out = session.run(None, dict(zip(names, [x[:, t:t + 1].numpy(), *states])))
+        rows.append(out[0][0, 0])
+        states = out[1:]
+    np.testing.assert_allclose(np.stack(rows), expected, rtol=1e-4, atol=1e-5)

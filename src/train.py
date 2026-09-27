@@ -97,6 +97,26 @@ from src.loops import evaluate, noise_rng_needed, set_seeds, train_windows
 
 
 
+def augmented_statistics(model, features, stride: int, limit: int = 64):
+    """Среднее и 1/std расширенного входа (сырые + EMA-отклонения) по выборке train.
+
+    EMA считается по всей посл. с нуля, как на инференсе; берутся строки после
+    warm-up с шагом `stride`, чтобы разгон EMA не смещал статистики.
+    """
+    step = max(1, len(features) // limit)
+    pieces = []
+    with torch.no_grad():
+        for i in range(0, len(features), step):
+            device = model.ema_keep.device
+            x = torch.from_numpy(np.asarray(features[i], dtype=np.float32)).unsqueeze(0).to(device)
+            wide, _ = model.augment(x, torch.zeros(1, 1, model.ema_width, device=device))
+            pieces.append(wide[0, WARMUP::stride].cpu().numpy())
+    rows = np.concatenate(pieces).astype(np.float64)
+    std = rows.std(0)
+    scale = np.where(std > 1e-6, 1.0 / np.maximum(std, 1e-6), 1.0)
+    return rows.mean(0).astype(np.float32), scale.astype(np.float32), len(rows)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Все ключи трейнера. Их же принимает YAML-конфиг (`src/config.py`)."""
     parser = argparse.ArgumentParser()
@@ -364,6 +384,12 @@ def main(argv=None):
         print(f'отклонения от EMA на горизонтах {list(ema_scales)}: вход графа '
               f'{N_FEATURES + model.ema_width}, скан сходится с циклом до {scan_gap:.1e}',
               flush=True)
+    if hasattr(model, 'set_input_stats'):
+        started_stats = time.perf_counter()
+        mean, scale, rows = augmented_statistics(model, train_x, args.stats_stride)
+        model.set_input_stats(torch.from_numpy(mean).to(device), torch.from_numpy(scale).to(device))
+        print(f'нормировка входа mlp: {rows} строк, std {1 / scale.max():.4f}…'
+              f'{1 / scale.min():.4f}, {time.perf_counter() - started_stats:.0f} с', flush=True)
     if args.chrono_init > 0:
         model.chrono_init(args.chrono_init, torch.Generator().manual_seed(args.seed))
         model.to(device)

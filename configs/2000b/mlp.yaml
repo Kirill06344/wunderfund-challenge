@@ -1,0 +1,8 @@
+note: MLP 512×128 без рекуррентности на сырых + отклонениях от EMA 8/28/150/1250 — напарник другой семьи
+extends: ctl.yaml
+slug: wnn-mlp-2000-512-ema4
+train:
+  arch: mlp
+  hidden: 512
+  layers: 2
+  ema_scales: '8,28,150,1250'
