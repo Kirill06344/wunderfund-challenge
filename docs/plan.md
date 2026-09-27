@@ -33,18 +33,26 @@ LSTM-96 полного train уже есть (`wnn-lstm96-full-seqw`, valid 0.68
 
 ## Утром
 
-1. Забрать: `tools/kaggle_train.py --config configs/full/<имя>.yaml --fetch-only` (mlp256, resgru1),
-   `scripts/03_validate.sh <slug>` для обоих.
-2. Прогнозы на valid (`dump_preds.py`) для L, G полного train + ночных → составы на полном valid:
-   пара L+G (0.6834), тройка L+rG+M, **четвёрка L+G+rG+M** (на 2000b +0.0008 к тройке; все четыре
-   модели уже будут).
-3. Кандидат: `scripts/04_candidate_ens.sh <имя> <slug>…` (исправлен 28.09: склейка в один граф,
-   сверка, такт) → **int8** склеенного графа (`quantize_dynamic`, QInt8): fp32-тройка — таймаут,
-   int8-тройка ≈ отправленная пара (42–43 мин). Качество int8 — только построчно
-   (`rowwise_eval`-скрипт: динамический масштаб активаций в батче считается по другому тензору).
-   Такт мерить **вместе с эталоном** `runs/candidates/fused-trval-pair` (сервер 42:27) в одном сеансе.
-4. Сабмит лучшего состава на полном train.
-5. trval-версии участников для финала (+0.0005).
+```bash
+# 1. Забрать ночные модели и посчитать полный valid
+.venv/bin/python tools/kaggle_train.py --config configs/full/mlp256.yaml --fetch-only
+.venv/bin/python tools/kaggle_train.py --config configs/full/resgru1.yaml --fetch-only
+scripts/03_validate.sh wnn-mlp256-full && scripts/03_validate.sh wnn-resgru1-full
+# 2. Выгрузка прогнозов (runs/preds/) и составы на полном valid
+.venv/bin/python tools/dump_preds.py wnn-lstm96-full-seqw wnn-gru96-full-seqw wnn-resgru1-full wnn-mlp256-full
+.venv/bin/python tools/ensemble_combos.py L=wnn-lstm96-full-seqw G=wnn-gru96-full-seqw \
+    rG=wnn-resgru1-full M=wnn-mlp256-full 'L+G' 'L+rG' 'L+rG+M' 'L+G+M' 'L+G+rG+M' --pairs
+# 3. Кандидат int8 (склейка → сверка fp32 → квантование → такт → контракт → архив)
+FORCE=1 QUANT=int8 scripts/04_candidate_ens.sh quartet-full wnn-lstm96-full-seqw \
+    wnn-gru96-full-seqw wnn-resgru1-full wnn-mlp256-full
+#    такт — ещё раз вместе с эталоном runs/candidates/fused-trval-pair (сервер 42:27), ядро 3
+# 4. Качество int8 построчно (~30–40 мин), парно с fp32 склеенным графом
+.venv/bin/python tools/score_rowwise.py runs/candidates/quartet-full/model.onnx
+```
+
+Ожидание: пара 0.6834 → тройка ~+0.0015…0.002, четвёрка ещё ~+0.0005…0.0008; int8 — оценить
+(на 2000b — меряется ночью 28.09). Сабмит — лучший состав, влезающий в ~1.0–1.1 × эталона по такту.
+Потом trval-версии участников (+0.0005).
 
 Не отправлен: `runs/submissions/lstm-valid-only.zip` против `ctl-s1` 0.6449.
 
