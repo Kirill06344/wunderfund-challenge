@@ -315,6 +315,20 @@ def sequence_weights(features, index: int = A6_INDEX,
     return low * (high / low) ** rank, volatility
 
 
+def sequence_energy(targets) -> np.ndarray:
+    """Средняя энергия weighted MSE каждой посл.: mean |clip y|^3 по шагам ≥ 99.
+
+    С весом строки |y| лосс нулевого прогноза на посл. равен Σ|y|·y², поэтому
+    бурные посл. берут градиента кратно больше тихих. Вес E^(-1) уравнивает
+    их, как нормировка лосса на энергию отдельно по каждой единице данных.
+    """
+    energy = np.empty(len(targets), dtype=np.float64)
+    for i in range(len(targets)):
+        y = np.clip(np.asarray(targets[i, WARMUP:], dtype=np.float32), -METRIC_CLIP, METRIC_CLIP)
+        energy[i] = (np.abs(y) ** 3).mean(dtype=np.float64)
+    return np.maximum(energy, 1e-6)
+
+
 def check_a6_index(data: Path) -> None:
     """Сверить A6_INDEX с порядком колонок, которым собрана подвыборка."""
     manifest = data / 'manifest.json'
@@ -690,6 +704,10 @@ def main(argv=None):
     parser.add_argument('--seq-weight-high', type=float, default=SEQ_WEIGHT_HIGH,
                         help='--seq-weight: вес самой бурной; low·high = 1 держит '
                              'геометрическое среднее 1')
+    parser.add_argument('--seq-weight-energy', type=float, default=0.0,
+                        help='домножить вес посл. на E^(-α), E — средняя энергия лосса '
+                             'посл. mean|clip y|^3 (шаги ≥ 99); α = 1 уравнивает вклад '
+                             'последовательностей, 0 — выключено')
     parser.add_argument('--ema', type=float, default=0.0,
                         help='коэффициент EMA весов, 0 — выключено (типично 0.999)')
     parser.add_argument('--chrono-init', type=float, default=0.0,
@@ -805,6 +823,17 @@ def main(argv=None):
               f'(среднее {seq_weight.mean():.3f}, '
               f'геом. {np.exp(np.log(seq_weight).mean()):.3f}), '
               f'{time.perf_counter() - started_weights:.0f} с', flush=True)
+
+    if args.seq_weight_energy:
+        base = seq_weight if seq_weight is not None else np.ones(len(train_x))
+        energy = sequence_energy(train_y)
+        factor = energy ** -args.seq_weight_energy
+        factor /= np.exp(np.log(factor).mean())
+        seq_weight = base.astype(np.float64) * factor
+        print(f'--seq-weight-energy {args.seq_weight_energy}: энергия посл. '
+              f'{energy.min():.4f}…{energy.max():.4f}, множитель {factor.min():.2f}…'
+              f'{factor.max():.2f}, итоговый вес {seq_weight.min():.2f}…{seq_weight.max():.2f}',
+              flush=True)
 
     if args.add_data and args.add_data_weight != 1.0:
         # Множитель поверх перевески (или вместо неё): лосс делит на сумму весов,

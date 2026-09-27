@@ -108,7 +108,8 @@ def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> 
 
 
 def build_kernel(folder: Path, runner: str, owner: str, slug: str, data_slug: str,
-                 code_slug: str, train_args: list[str], extra_data: list[str]) -> None:
+                 code_slug: str, train_args: list[str], extra_data: list[str],
+                 entry: str = 'training.train') -> None:
     folder.mkdir(parents=True, exist_ok=True)
     # Ядро — стаб. Путь ищем глобом, а не зашиваем: Kaggle монтирует датасет
     # не всегда по ожидаемому слагу (та же причина, что у resolve_data).
@@ -129,7 +130,7 @@ def build_kernel(folder: Path, runner: str, owner: str, slug: str, data_slug: st
         '    zipfile.ZipFile(archives[0]).extractall(root)\n'
         'sys.path.insert(0, str(root))\n'
         "print(f'пакет: {root}', flush=True)\n"
-        'from training.train import main\n'
+        f'from {entry} import main\n'
         f'main({train_args!r})\n')
     (folder / 'kernel-metadata.json').write_text(json.dumps({
         'id': f'{runner}/{slug}',
@@ -175,6 +176,9 @@ def main():
                         help='приватный датасет с пакетом training/')
     parser.add_argument('--extra-data', action='append', default=[],
                         help='ещё датасет --user в ядро, напр. учитель для --teacher')
+    parser.add_argument('--entry', default='training.train',
+                        help='модуль пакета с main(argv); не трейнер — ключи только из --extra '
+                             '(плюс --out, --require-gpu, --expect-code-hash)')
     parser.add_argument('--arch', default=None, help='архитектура из training/models')
     parser.add_argument('--epochs', type=int, default=6)
     parser.add_argument('--batch', type=int, default=32)
@@ -210,14 +214,17 @@ def main():
             ('--chunk', str(args.chunk)), ('--lr', str(args.lr)),
             ('--holdout', str(args.holdout)), ('--seed', str(args.seed)),
         ] + ([('--arch', args.arch)] if args.arch else [])
-        train_args = ['--data', f'/kaggle/input/{args.data_slug}',
-                      '--out', '/kaggle/working/model']
-        for flag, value in defaults:
-            if flag not in extra:
-                train_args += [flag, value]
+        if args.entry == 'training.train':
+            train_args = ['--data', f'/kaggle/input/{args.data_slug}',
+                          '--out', '/kaggle/working/model']
+            for flag, value in defaults:
+                if flag not in extra:
+                    train_args += [flag, value]
+        else:
+            train_args = ['--out', '/kaggle/working/model']
         train_args += ['--require-gpu', '--expect-code-hash', digest] + extra
         build_kernel(folder, runner, args.user, args.slug, args.data_slug, args.code_slug,
-                     train_args, args.extra_data)
+                     train_args, args.extra_data, args.entry)
         print(run('kernels', 'push', '-p', str(folder), token=token))
         time.sleep(10)  # статус появляется не мгновенно
         status = wait(kernel, args.poll, args.timeout_minutes, token)
