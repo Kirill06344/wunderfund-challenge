@@ -62,13 +62,17 @@ echo
 echo "=== 2/4 латентность: baseline и кандидат в одном сеансе ==="
 taskset -c 0 "$PY" "$ROOT/tools/bench_latency.py" \
     --solution "$ROOT/baseline/solution.py" --sequences 3 | grep -E 'CPU:|baseline'
+# Строка замера подписана именем папки кандидата (bench_latency: parent.name) — ищем
+# по первому полю целиком: после переезда в runs/candidates/<slug> подстрока
+# `candidate_<slug>` не находилась, и под pipefail скрипт молча падал здесь.
 BENCH=$(taskset -c 0 "$PY" "$ROOT/tools/bench_latency.py" \
-    --solution "$CAND/solution.py" --sequences 3 | grep -E "candidate_$SLUG")
+    --solution "$CAND/solution.py" --sequences 3 | awk -v n="$(basename "$CAND")" '$1 == n')
+[ -n "$BENCH" ] || { echo "не нашёл строку замера кандидата" >&2; exit 1; }
 echo "$BENCH"
 US=$(echo "$BENCH" | LC_ALL=C awk '{for (i = 1; i <= NF; i++) if ($i ~ /^[0-9.]+$/) { print $i; exit }}')
 VERDICT=$(LC_ALL=C awk -v us="$US" -v lim="$LIMIT_US" -v warn="$WARN_US" \
-    'BEGIN { printf "%s %.1f", (us + 0 > lim ? "ОТКАЗ" : (us + 0 > warn ? "ПРЕДУПРЕЖДЕНИЕ" : "OK")), us * 0.94 }')
-echo "проекция на сервер: ${VERDICT#* } мин из 60 (0.94 мин на мкс/строку) — ${VERDICT%% *}"
+    'BEGIN { printf "%s %.1f…%.1f", (us + 0 > lim ? "ОТКАЗ" : (us + 0 > warn ? "ПРЕДУПРЕЖДЕНИЕ" : "OK")), us * 0.77, us * 0.94 }')
+echo "проекция на сервер: ${VERDICT#* } мин из 60 (0.77…0.94 мин на мкс/строку) — ${VERDICT%% *}"
 case "$VERDICT" in
     ОТКАЗ*) echo "ОТКАЗ: $US мкс/строку выше $LIMIT_US — пара h96 через IOBinding так и ушла в TIMEOUT 69:57." >&2; exit 1 ;;
     ПРЕДУПРЕЖ*) echo "! запас до лимита меньше 20%" >&2 ;;
