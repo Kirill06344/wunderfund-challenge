@@ -87,8 +87,10 @@ def run(*args: str, check: bool = True, token: str | None = None) -> str:
 ACTIVE = ROOT / 'runs' / '.kaggle' / 'active'
 
 
-def queued_kernels(token: str | None) -> list[str]:
-    """Наши ядра, которые ещё не стартовали. Завершённые и пропавшие вычищаются.
+def queued_kernels(token: str | None, digest: str) -> list[str]:
+    """Наши ядра в очереди, ждущие другой версии кода, чем `digest`.
+
+    Завершённые и пропавшие из реестра вычищаются.
 
     Ядро читает код из датасета в момент старта, а не отправки: новая версия,
     залитая, пока другое ядро ждёт в очереди, достанется ему, и проверка хэша
@@ -96,10 +98,11 @@ def queued_kernels(token: str | None) -> list[str]:
     """
     waiting = []
     for entry in sorted(ACTIVE.glob('*')) if ACTIVE.exists() else []:
-        kernel = entry.read_text().strip()
+        kernel, expects = (entry.read_text().split() + [''])[:2]
         status = run('kernels', 'status', kernel, check=False, token=token).lower()
         if 'queued' in status:
-            waiting.append(kernel)
+            if expects != digest:
+                waiting.append(kernel)
         elif 'running' not in status:
             entry.unlink()
     return waiting
@@ -125,7 +128,7 @@ def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> 
     if marker.exists() and marker.read_text() == digest:
         print(f'код не менялся: {dataset}, хэш пакета {digest}')
         return digest
-    waiting = queued_kernels(token)
+    waiting = queued_kernels(token, digest)
     if waiting:
         raise SystemExit(f'код изменился ({digest}), а в очереди ядра {waiting}: новая версия '
                          f'досталась бы им и уронила проверку хэша. Дождаться их старта.')
@@ -351,7 +354,7 @@ def main():
 
         push()
         ACTIVE.mkdir(parents=True, exist_ok=True)
-        (ACTIVE / args.slug).write_text(kernel)
+        (ACTIVE / args.slug).write_text(f'{kernel} {digest}')
         status = wait(kernel, args.poll, args.timeout_minutes, token,
                       requeue=requeue, requeue_minutes=args.requeue_minutes)
         (ACTIVE / args.slug).unlink(missing_ok=True)
