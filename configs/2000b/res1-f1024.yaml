@@ -1,0 +1,5 @@
+note: residual 1 блок, LSTM-96, FFN 64→1024→GLU→512→64 (ширина FFN как в эталонной схеме)
+extends: res1.yaml
+slug: wnn-res-2000-b1-l96-f1024
+train:
+  ffn: 1024
