@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from .base import N_FEATURES, N_TARGETS, SplitHead, StackBase
 from .recurrent import CELLS, RecurrentStack
+from .residual import ResidualStack
 from .ssm import SSMStack, diagonal_scan
 from .tcn import TCNStack, ZeroStateWrapper
 
-ARCHITECTURES = ('gru', 'lstm', 'ssm', 'ssm-lstm', 'tcn')
+ARCHITECTURES = ('gru', 'lstm', 'ssm', 'ssm-lstm', 'tcn', 'res-lstm', 'res-gru')
 
 
 def build(arch: str, hidden: int, layers: int, standardize: bool = False,
@@ -26,6 +27,12 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
                               standardize=standardize, ema_scales=ema_scales,
                               head_hidden=head_hidden, dropout=dropout,
                               num_embed=num_embed, a7_embed=a7_embed, a7_count=a7_count)
+    if arch in ('res-lstm', 'res-gru'):
+        if ema_scales or head_hidden or dropout:
+            raise ValueError(f'{arch}: без --ema-scales/--head-hidden/--dropout')
+        return ResidualStack(cell=arch[4:], hidden=hidden, layers=layers,
+                             standardize=standardize, num_embed=num_embed,
+                             a7_embed=a7_embed, a7_count=a7_count, **extra)
     if num_embed or a7_embed:
         raise ValueError(f'{arch}: эмбеддинги входа есть только у gru/lstm')
     if dropout:
@@ -41,6 +48,6 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
     raise ValueError(f'неизвестная архитектура {arch!r}, есть {ARCHITECTURES}')
 
 
-__all__ = ['ARCHITECTURES', 'N_FEATURES', 'N_TARGETS', 'RecurrentStack',
+__all__ = ['ARCHITECTURES', 'N_FEATURES', 'N_TARGETS', 'RecurrentStack', 'ResidualStack',
            'SSMStack', 'SplitHead', 'StackBase', 'TCNStack', 'ZeroStateWrapper', 'build',
            'diagonal_scan']

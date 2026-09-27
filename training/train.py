@@ -733,6 +733,8 @@ def main(argv=None):
     parser.add_argument('--seq-weight-high', type=float, default=SEQ_WEIGHT_HIGH,
                         help='--seq-weight: вес самой бурной; low·high = 1 держит '
                              'геометрическое среднее 1')
+    parser.add_argument('--d-model', type=int, default=64, help='res-*: ширина потока')
+    parser.add_argument('--ffn', type=int, default=256, help='res-*: ширина FFN до GLU')
     parser.add_argument('--beta1', type=float, default=0.9)
     parser.add_argument('--beta2', type=float, default=0.999)
     parser.add_argument('--scheduler', choices=('onecycle', 'constant'), default='onecycle')
@@ -886,6 +888,8 @@ def main(argv=None):
              if args.arch.startswith('ssm') else {})
     if args.arch == 'tcn':
         extra = {'kernel': args.kernel}
+    if args.arch.startswith('res-'):
+        extra = {'d_model': args.d_model, 'ffn': args.ffn}
     a7_values = None
     if args.a7_embed:
         a7_values = a7_vocabulary(train_x, args.stats_stride)
