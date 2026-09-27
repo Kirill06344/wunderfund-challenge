@@ -6,7 +6,7 @@
 но и проводку ансамбля: что состояния участников не перепутаны между собой и
 что сброс при смене последовательности задевает все графы.
 
-    .venv/bin/python tools/check_ensemble_equiv.py --solution runs/candidate_x/solution.py \
+    .venv/bin/python tools/check_ensemble_equiv.py --solution runs/candidates/x/solution.py \
         --onnx a.onnx --onnx b.onnx --sequences 5
 """
 from __future__ import annotations

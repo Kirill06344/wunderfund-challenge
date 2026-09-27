@@ -4,8 +4,8 @@ from pathlib import Path
 import pytest
 
 from conftest import ROOT
-from training.config import load_config, train_argv
-from training.train import build_parser
+from src.config import load_config, train_argv
+from src.train import build_parser
 
 
 def write(path: Path, text: str) -> Path:

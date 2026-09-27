@@ -31,7 +31,7 @@
 | где | что |
 |---|---|
 | [`configs/`](../configs/README.md) | один YAML — один прогон; `base/`, скрины `2000b/`, полный train `full/` |
-| `training/` | пакет обучения: `train.py` (CLI, эпоха), `data`, `losses`, `loops`, `export`, `config`, `online`, `models/` |
+| `src/` | пакет обучения: `train.py` (CLI, эпоха), `data`, `losses`, `loops`, `export`, `config`, `online`, `models/` |
 | `tests/` | pytest-контракт: причинность, перенос состояния, ONNX, метрика, конфиги — гейт перед каждым ядром |
 | `tools/` | Kaggle (`kaggle_train`, `kaggle_upload`), скореры, такт, склейка ансамбля, ZIP |
 | `scripts/01…04` | шаги цикла: подвыборка → обучение → valid → кандидат |

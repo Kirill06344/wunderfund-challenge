@@ -18,10 +18,10 @@ PY="$ROOT/.venv/bin/python"
 [ "$#" -ge 2 ] || { echo "нужно минимум два слага: scripts/04_candidate_ens.sh <slug> <slug> [...]" >&2; exit 1; }
 
 NAME="$1-ens"
-CAND="$ROOT/runs/candidate_$NAME"
-ZIP="$ROOT/runs/submission_$NAME.zip"
+CAND="$ROOT/runs/candidates/$NAME"
+ZIP="$ROOT/runs/submissions/$NAME.zip"
 rm -rf "$CAND" "$ZIP"
-mkdir -p "$CAND"
+mkdir -p "$CAND" "$(dirname "$ZIP")"
 
 TOTAL=0
 ONNX_ARGS=()

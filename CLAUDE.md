@@ -114,7 +114,7 @@ NUMEXPR_NUM_THREADS=1` **до** импорта numpy, плюс ORT `SessionOptio
 
 Наше: `CLAUDE.md`, `docs/` (`README.md` — вход, `plan.md`, `runbook.md`, `pitfalls.md`,
 `results/` — числа по темам, `archive/`),
-`.venv`, `training/` (пакет: `train.py` — CLI и эпоха, `data.py`, `losses.py`, `loops.py`,
+`.venv`, `src/` (пакет: `train.py` — CLI и эпоха, `data.py`, `losses.py`, `loops.py`,
 `export.py`, `config.py` — YAML, `online.py`, `models/` — реестр архитектур),
 `configs/` (YAML на прогон), `tests/` (pytest: причинность, экспорт, метрика, конфиги),
 `scripts/01_subset.sh … 04_candidate.sh`
@@ -142,7 +142,7 @@ NUMEXPR_NUM_THREADS=1` **до** импорта numpy, плюс ORT `SessionOptio
 ## Статус
 
 Конвейер работает целиком: подвыборка → приватная заливка → обучение на T4
-(Kaggle или Colab) → оценка на полном valid → кандидат → сабмит.
+(Kaggle) → оценка на полном valid → кандидат → сабмит.
 
 | | valid | public LB | мкс/строку | сервер |
 |---|---:|---:|---:|---:|

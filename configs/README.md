@@ -1,6 +1,6 @@
 # Конфиги экспериментов
 
-Один YAML — один прогон. Формат и правила — в `training/config.py`.
+Один YAML — один прогон. Формат и правила — в `src/config.py`.
 
     .venv/bin/python tools/kaggle_train.py --config configs/2000b/ple8.yaml
 

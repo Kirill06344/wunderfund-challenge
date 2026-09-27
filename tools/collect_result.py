@@ -5,7 +5,7 @@
 `training_log.json` и лога скорера, а не набирается заново.
 
     .venv/bin/python tools/collect_result.py --run runs/wnn-gru-2000 \
-        --valid runs/valid_gru_2000.log --us-per-row 32.4 --write
+        --valid runs/wnn-gru-2000/valid_best.log --us-per-row 32.4 --write
 
 Без `--write` строка печатается, но файл не трогается.
 """

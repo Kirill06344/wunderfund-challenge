@@ -2,7 +2,7 @@
 import numpy as np
 
 import utils
-from training.losses import global_weighted_pearson
+from src.losses import global_weighted_pearson
 
 
 def test_matches_vendor_metric_per_target():

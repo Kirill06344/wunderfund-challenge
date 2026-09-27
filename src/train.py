@@ -1,14 +1,14 @@
 """Обучение рекуррентной сети под метрику Global Weighted Pearson.
 
 Запускается и на Kaggle (GPU), и локально на CPU для смоук-теста. Запускать
-модулем, а не файлом, — трейнер импортирует пакет `training.models`:
+модулем, а не файлом, — трейнер импортирует пакет `src.models`:
 
-    python -m training.train --data data/subset_200 --out runs/gru_v1 \
+    python -m src.train --data data/subset_200 --out runs/gru_v1 \
         --epochs 1 --sequences 8 --steps-per-sequence 2000   # смоук, секунды
-    python -m training.train --data /kaggle/input/wnn-subset-200 \
+    python -m src.train --data /kaggle/input/wnn-subset-200 \
         --out /kaggle/working/gru_v1 --epochs 8              # Kaggle
 
-`--arch` выбирает архитектуру из реестра `training/models/__init__.py`
+`--arch` выбирает архитектуру из реестра `src/models/__init__.py`
 (`gru` по умолчанию — два однослойных GRU-128 плюс линейная голова, как
 baseline; `lstm` — та же схема на ячейках LSTM, у неё два состояния на слой),
 `--hidden`/`--layers` меняют ёмкость. Трейнер про архитектуру ничего не знает:
@@ -82,23 +82,23 @@ os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
 import numpy as np
 import torch
 
-from training.codehash import package_hash
-from training.models import ARCHITECTURES, N_FEATURES, N_TARGETS, build
+from src.codehash import package_hash
+from src.models import ARCHITECTURES, N_FEATURES, N_TARGETS, build
 
-from training.data import (A6_INDEX, A6_NAME, HIDDEN, METRIC_CLIP, SEQ_WEIGHT_HIGH,
+from src.data import (A6_INDEX, A6_NAME, HIDDEN, METRIC_CLIP, SEQ_WEIGHT_HIGH,
                            SEQ_WEIGHT_LOW, WARMUP, ConcatRows, a7_vocabulary, check_a6_index,
                            embedding_stats, feature_statistics, future_delta_scales,
                            resolve_data, resolve_file, resolve_teacher, sequence_energy,
                            sequence_weights)
-from training.export import check_ema_scan, export_batch_onnx, export_onnx, export_tcn_batch_onnx
-from training.losses import (I0_WIDTH, GlobalCorr, future_delta_loss, weighted_corr_loss,
+from src.export import check_ema_scan, export_batch_onnx, export_onnx, export_tcn_batch_onnx
+from src.losses import (I0_WIDTH, GlobalCorr, future_delta_loss, weighted_corr_loss,
                              weighted_mse)
-from training.loops import evaluate, noise_rng_needed, set_seeds, train_windows
+from src.loops import evaluate, noise_rng_needed, set_seeds, train_windows
 
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Все ключи трейнера. Их же принимает YAML-конфиг (`training/config.py`)."""
+    """Все ключи трейнера. Их же принимает YAML-конфиг (`src/config.py`)."""
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', default='',
                         help='YAML эксперимента: ключи трейнера в секции train; CLI перекрывает')
@@ -119,7 +119,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help='--window: первые шагов окна только разгоняют состояние, в лосс не идут')
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--arch', choices=ARCHITECTURES, default='gru',
-                        help='архитектура из реестра training/models')
+                        help='архитектура из реестра src/models')
     parser.add_argument('--hidden', type=int, default=HIDDEN, help='ширина слоя')
     parser.add_argument('--layers', type=int, default=2, help='число рекуррентных слоёв')
     parser.add_argument('--state-dim', type=int, default=384,
@@ -213,7 +213,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.config:
         # Конфиг задаёт умолчания, явные ключи командной строки их перекрывают.
-        from training.config import load_config, parser_defaults
+        from src.config import load_config, parser_defaults
         config = load_config(Path(args.config))
         parser.set_defaults(**parser_defaults(parser, config['train']))
         args = parser.parse_args(argv)
@@ -227,9 +227,9 @@ def main(argv=None):
     if args.expect_code_hash and args.expect_code_hash != code_hash:
         # Код едет на Kaggle отдельным датасетом, и его легко забыть обновить.
         # Лучше упасть на первой секунде, чем обучить не ту версию и не узнать.
-        raise SystemExit(f'пакет training не той версии: ядро ждало '
+        raise SystemExit(f'пакет src не той версии: ядро ждало '
                          f'{args.expect_code_hash}, на диске {code_hash}')
-    print(f'хэш пакета training: {code_hash}', flush=True)
+    print(f'хэш пакета src: {code_hash}', flush=True)
 
     set_seeds(args.seed)
     if args.require_gpu and not torch.cuda.is_available():

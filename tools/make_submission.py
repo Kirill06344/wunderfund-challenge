@@ -11,7 +11,7 @@
   * размер     — лимит 20 МБ.
 
     .venv/bin/python tools/make_submission.py --model runs/wnn-gru-trial/model \
-        --out runs/submission_gru_trial.zip
+        --out runs/submissions/gru_trial.zip
 """
 from __future__ import annotations
 

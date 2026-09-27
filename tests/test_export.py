@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from conftest import ROOT, make_model
-from training.export import export_onnx
+from src.export import export_onnx
 
 sys.path.insert(0, str(ROOT / 'tools'))
 from score_batch import batchify  # noqa: E402

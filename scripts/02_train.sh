@@ -41,7 +41,7 @@ fi
 
 "$PY" "$ROOT/tools/kaggle_train.py" "${RUNNER_ARGS[@]}" --slug "$SLUG" --data-slug "$DATA" \
     --epochs "$EPOCHS" --batch 32 --holdout "$HOLDOUT" --seed "$SEED" --extra="$EXTRA" \
-    --timeout-minutes 720 2>&1 | tee "$ROOT/runs/train_$SLUG.log"
+    --timeout-minutes 720 2>&1 | { mkdir -p "$ROOT/runs/$SLUG"; tee "$ROOT/runs/$SLUG/train.log"; }
 
 echo
 echo "смотреть логи вживую: https://www.kaggle.com/${RUNNER:-badzhik}/code"

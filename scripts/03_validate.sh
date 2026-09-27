@@ -21,9 +21,9 @@ PY="$ROOT/.venv/bin/python"
 
 SLUG="${1:?scripts/03_validate.sh <slug>}"
 MODEL="$ROOT/runs/$SLUG/model"
-BEST_LOG="$ROOT/runs/valid_$SLUG.log"
-LAST_LOG="$ROOT/runs/valid_${SLUG}_last.log"
-EMA_LOG="$ROOT/runs/valid_${SLUG}_ema.log"
+BEST_LOG="$ROOT/runs/$SLUG/valid_best.log"
+LAST_LOG="$ROOT/runs/$SLUG/valid_last.log"
+EMA_LOG="$ROOT/runs/$SLUG/valid_ema.log"
 [ -f "$MODEL/model.onnx" ] || { echo "нет $MODEL/model.onnx" >&2; exit 1; }
 
 graph() {  # $1 — stem: печатает граф для батчевого скорера

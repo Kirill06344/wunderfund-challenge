@@ -4,8 +4,8 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from training.data import DELTA_CLIP, I0_WIDTH, METRIC_CLIP, WARMUP
-from training.models import N_TARGETS
+from src.data import DELTA_CLIP, I0_WIDTH, METRIC_CLIP, WARMUP
+from src.models import N_TARGETS
 
 
 

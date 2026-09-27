@@ -11,8 +11,8 @@ from pathlib import Path
 
 import numpy as np
 
-from training.models import N_FEATURES
-from training.models.base import A7_INDEX
+from src.models import N_FEATURES
+from src.models.base import A7_INDEX
 
 WARMUP = 99
 METRIC_CLIP = 2.0

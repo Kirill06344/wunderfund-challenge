@@ -13,7 +13,7 @@
 Каждое значение `--lrs` — отдельная копия модели со своим Adam, `0` —
 замороженная модель, контроль. Данные читаются один раз на группу.
 
-    python -m training.online --data /kaggle/input/wnn-valid-full \
+    python -m src.online --data /kaggle/input/wnn-valid-full \
         --mask /kaggle/input/wnn-valid-mask --base /kaggle/input/wnn-online-base \
         --out /kaggle/working/model --lrs 0,3e-5,1e-4,3e-4
 """
@@ -27,11 +27,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from training.codehash import package_hash
-from training.models import N_TARGETS, build
-from training.data import METRIC_CLIP, WARMUP, resolve_file
-from training.losses import global_weighted_pearson, weighted_mse
-from training.loops import set_seeds
+from src.codehash import package_hash
+from src.models import N_TARGETS, build
+from src.data import METRIC_CLIP, WARMUP, resolve_file
+from src.losses import global_weighted_pearson, weighted_mse
+from src.loops import set_seeds
 
 
 def load_base(folder: Path, device):

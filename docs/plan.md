@@ -31,7 +31,7 @@
 | `2000b/lr1e3`, `2000b/lr4e3` | сетка по lr |
 | `2000b/res` | residual-блоки, LSTM-96 внутри (такт — замерить) |
 
-Сабмит 27.09 после 03:00: `runs/submission_lstm-valid-only.zip` против `ctl-s1` (LB 0.6449) —
+Сабмит 27.09 после 03:00: `runs/submissions/lstm-valid-only.zip` против `ctl-s1` (LB 0.6449) —
 похож ли тест на valid.
 
 ## Дальше

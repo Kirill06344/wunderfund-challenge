@@ -19,7 +19,7 @@ if [ -d "$DIR" ]; then
 fi
 
 "$PY" "$ROOT/tools/make_subset.py" --sequences "$N" --seed "$SEED" --out "$DIR"
-"$PY" "$ROOT/tools/kaggle_upload.py" --dir "$DIR" | tee "$ROOT/runs/upload_subset_$N.log"
+"$PY" "$ROOT/tools/kaggle_upload.py" --dir "$DIR" | { mkdir -p "$ROOT/runs/misc"; tee "$ROOT/runs/misc/upload_subset_$N.log"; }
 
 echo
 echo "готово. датасет: badzhik/wnn-subset-$N"

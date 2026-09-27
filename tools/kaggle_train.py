@@ -1,7 +1,7 @@
 """Запуск обучения на Kaggle: залить код, собрать ядро, дождаться, забрать ONNX.
 
 Kaggle-ядро типа `script` — это **один** файл, а обучение у нас пакет
-(`training/` с `models/`). Поэтому пакет едет приватным датасетом, а ядро
+(`src/` с `models/`). Поэтому пакет едет приватным датасетом, а ядро
 становится трёхстрочным стабом, который кладёт его на `sys.path` и зовёт
 `main([...])`. Утилитные ядра (`kernel_sources`) для этого не годятся:
 проверено 22.09 — источник монтируется как `/kaggle/input/notebooks/<user>/
@@ -42,9 +42,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 KAGGLE = str(ROOT / '.venv' / 'bin' / 'kaggle')
-PACKAGE = ROOT / 'training'
+PACKAGE = ROOT / 'src'
 
-from training.codehash import package_hash  # noqa: E402
+from src.codehash import package_hash  # noqa: E402
+
+
+class Tee:
+    """Печать и в терминал, и в runs/<slug>/train.log — лог запуска всегда рядом с моделью."""
+
+    def __init__(self, stream, path: Path):
+        self.stream, self.file = stream, open(path, 'a', encoding='utf-8')
+
+    def write(self, text):
+        self.stream.write(text)
+        self.file.write(text)
+        self.file.flush()
+
+    def flush(self):
+        self.stream.flush()
 
 
 def safety_gate() -> None:
@@ -70,7 +85,7 @@ def run(*args: str, check: bool = True, token: str | None = None) -> str:
 
 
 def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> str:
-    """Залить пакет `training/` приватным датасетом. Возвращает его хэш.
+    """Залить пакет `src/` приватным датасетом. Возвращает его хэш.
 
     Пакет кладётся одним zip, а не деревом файлов: `datasets create` по
     умолчанию пропускает подкаталоги (`--dir-mode skip`) и отвечает «Please
@@ -93,10 +108,10 @@ def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> 
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
-    with zipfile.ZipFile(staging / 'training.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(staging / 'src.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(PACKAGE.rglob('*.py')):
             if '__pycache__' not in path.parts:
-                archive.write(path, Path('training') / path.relative_to(PACKAGE))
+                archive.write(path, Path('src') / path.relative_to(PACKAGE))
     (staging / 'dataset-metadata.json').write_text(json.dumps({
         'title': code_slug.replace('-', ' '), 'id': dataset,
         'licenses': [{'name': 'other'}],
@@ -110,7 +125,7 @@ def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> 
     for _ in range(40):
         time.sleep(15)
         now = run('datasets', 'files', '-v', dataset, check=False, token=token)
-        if now != before and 'training' in now:
+        if now != before and 'src.zip' in now:
             break
     else:
         raise SystemExit(f'{dataset}: новая версия не видна за 10 мин')
@@ -121,7 +136,7 @@ def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> 
 
 def build_kernel(folder: Path, runner: str, owner: str, slug: str, data_slug: str,
                  code_slug: str, train_args: list[str], extra_data: list[str],
-                 entry: str = 'training.train') -> None:
+                 entry: str = 'src.train') -> None:
     folder.mkdir(parents=True, exist_ok=True)
     # Ядро — стаб. Путь ищем глобом, а не зашиваем: Kaggle монтирует датасет
     # не всегда по ожидаемому слагу (та же причина, что у resolve_data).
@@ -131,13 +146,13 @@ def build_kernel(folder: Path, runner: str, owner: str, slug: str, data_slug: st
         'from pathlib import Path\n'
         '# Два пути: Kaggle мог распаковать архив сам при монтировании, а мог\n'
         '# оставить его как файл. Ищем сначала готовое дерево, потом zip.\n'
-        "found = sorted(Path('/kaggle/input').rglob('training/train.py'))\n"
+        "found = sorted(Path('/kaggle/input').rglob('src/train.py'))\n"
         'if found:\n'
         '    root = found[0].parents[1]\n'
         'else:\n'
-        "    archives = sorted(Path('/kaggle/input').rglob('training.zip'))\n"
+        "    archives = sorted(Path('/kaggle/input').rglob('src.zip'))\n"
         '    if not archives:\n'
-        "        raise SystemExit('пакет training не найден под /kaggle/input')\n"
+        "        raise SystemExit('пакет src не найден под /kaggle/input')\n"
         "    root = Path('/kaggle/working/code')\n"
         '    zipfile.ZipFile(archives[0]).extractall(root)\n'
         'sys.path.insert(0, str(root))\n'
@@ -178,7 +193,7 @@ def wait(kernel: str, poll: int, timeout_minutes: int, token: str | None) -> str
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', default='',
-                        help='YAML эксперимента (training/config.py): слаг, данные и ключи трейнера')
+                        help='YAML эксперимента (src/config.py): слаг, данные и ключи трейнера')
     parser.add_argument('--skip-tests', action='store_true', help='не гонять tests/ перед запуском')
     parser.add_argument('--dry-run', action='store_true',
                         help='показать слаг, датасеты и ключи ядра и выйти, ничего не заливая')
@@ -190,13 +205,13 @@ def main():
                         help='файл access_token аккаунта-исполнителя')
     parser.add_argument('--data-slug', default='wnn-subset-200')
     parser.add_argument('--code-slug', default='wnn-code',
-                        help='приватный датасет с пакетом training/')
+                        help='приватный датасет с пакетом src/')
     parser.add_argument('--extra-data', action='append', default=[],
                         help='ещё датасет --user в ядро, напр. учитель для --teacher')
-    parser.add_argument('--entry', default='training.train',
+    parser.add_argument('--entry', default='src.train',
                         help='модуль пакета с main(argv); не трейнер — ключи только из --extra '
                              '(плюс --out, --require-gpu, --expect-code-hash)')
-    parser.add_argument('--arch', default=None, help='архитектура из training/models')
+    parser.add_argument('--arch', default=None, help='архитектура из src/models')
     parser.add_argument('--epochs', type=int, default=6)
     parser.add_argument('--batch', type=int, default=32)
     parser.add_argument('--chunk', type=int, default=512)
@@ -204,7 +219,7 @@ def main():
     parser.add_argument('--holdout', type=int, default=20)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--extra', default='',
-                        help='ключи training.train как есть, напр. "--standardize --ema 0.999"')
+                        help='ключи src.train как есть, напр. "--standardize --ema 0.999"')
     parser.add_argument('--poll', type=int, default=30)
     parser.add_argument('--timeout-minutes', type=int, default=90)
     parser.add_argument('--fetch-only', action='store_true', help='только забрать результат')
@@ -212,7 +227,7 @@ def main():
 
     config = None
     if args.config:
-        from training.config import load_config
+        from src.config import load_config
         config = load_config(Path(args.config))
         kaggle = config['kaggle']
         args.slug = config['slug']
@@ -227,7 +242,11 @@ def main():
     token = str(Path(args.runner_token).expanduser()) if args.runner_token else None
     kernel = f'{runner}/{args.slug}'
     out = ROOT / 'runs' / args.slug
-    folder = ROOT / 'runs' / 'kernels' / args.slug
+    # Служебное (стаб ядра, заливка кода) — в runs/.kaggle, результаты — в runs/<slug>.
+    folder = ROOT / 'runs' / '.kaggle' / args.slug
+    if not args.dry_run:
+        out.mkdir(parents=True, exist_ok=True)
+        sys.stdout = Tee(sys.stdout, out / 'train.log')
 
     if not args.fetch_only:
         if not args.skip_tests:
@@ -250,12 +269,12 @@ def main():
         if config is not None:
             if args.extra:
                 raise SystemExit('--config и --extra вместе не используются: всё — в YAML')
-            from training.config import train_argv
-            from training.train import build_parser
+            from src.config import train_argv
+            from src.train import build_parser
             train_args = ['--data', f'/kaggle/input/{args.data_slug}',
                           '--out', '/kaggle/working/model',
                           *train_argv(build_parser(), config['train'])]
-        elif args.entry == 'training.train':
+        elif args.entry == 'src.train':
             train_args = ['--data', f'/kaggle/input/{args.data_slug}',
                           '--out', '/kaggle/working/model']
             for flag, value in defaults:

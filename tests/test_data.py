@@ -1,7 +1,7 @@
 """Данные: перевеска последовательностей, статистики эмбеддингов, склейка memmap'ов."""
 import numpy as np
 
-from training.data import (A6_INDEX, ConcatRows, embedding_stats, sequence_energy,
+from src.data import (A6_INDEX, ConcatRows, embedding_stats, sequence_energy,
                            sequence_weights)
 
 

@@ -45,10 +45,10 @@ echo "вес графа: $SIZE байт ($((SIZE / 1024)) КБ)"
 LIMIT_US=57
 WARN_US=48
 
-CAND="$ROOT/runs/candidate_$SLUG"
-ZIP="$ROOT/runs/submission_$SLUG.zip"
+CAND="$ROOT/runs/candidates/$SLUG"
+ZIP="$ROOT/runs/submissions/$SLUG.zip"
 rm -rf "$CAND" "$ZIP"
-mkdir -p "$CAND"
+mkdir -p "$CAND" "$(dirname "$ZIP")"
 cp "$MODEL" "$CAND/model.onnx"
 cp "$ROOT/submission/solution.py" "$CAND/solution.py"
 echo "кандидат: $CAND (из $SRC)"

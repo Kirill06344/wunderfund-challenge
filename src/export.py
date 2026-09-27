@@ -12,7 +12,7 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 
-from training.models import N_FEATURES, ZeroStateWrapper
+from src.models import N_FEATURES, ZeroStateWrapper
 
 
 

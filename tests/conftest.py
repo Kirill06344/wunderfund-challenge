@@ -7,7 +7,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from training.models import build  # noqa: E402
+from src.models import build  # noqa: E402
 
 # Маленькие версии всех архитектур реестра: тесты проверяют контракт, а не качество.
 SMALL = {
