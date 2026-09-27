@@ -1,0 +1,6 @@
+note: residual 1 блок, GRU-96 внутри (~25 мкс) — замена GRU-напарника; против gru-ctl 0.66958
+extends: res.yaml
+slug: wnn-res-2000-b1-g96
+train:
+  arch: res-gru
+  layers: 1

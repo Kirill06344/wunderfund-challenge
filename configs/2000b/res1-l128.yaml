@@ -1,0 +1,6 @@
+note: residual 1 блок, LSTM-128 внутри (~28 мкс)
+extends: res.yaml
+slug: wnn-res-2000-b1-l128
+train:
+  layers: 1
+  hidden: 128
