@@ -1,0 +1,5 @@
+note: GRU-96, вес строки |y|^0.5 — между метрикой и обычным MSE
+extends: gru-ctl.yaml
+slug: wnn-gru-2000-h96-p05
+train:
+  weight_power: 0.5

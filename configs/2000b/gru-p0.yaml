@@ -1,0 +1,5 @@
+note: GRU-96, вес строки |y|^0 (обычный MSE) — источник разнообразия для пары с LSTM
+extends: gru-ctl.yaml
+slug: wnn-gru-2000-h96-p0
+train:
+  weight_power: 0.0

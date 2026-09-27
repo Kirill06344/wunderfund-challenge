@@ -1,0 +1,7 @@
+note: GRU-96 + перевеска на 2000b — напарник LSTM в скринах пар (valid 0.66958)
+extends: ../base/gru96.yaml
+slug: wnn-gru-2000-h96-seqw
+kaggle:
+  data_slug: wnn-subset-2000b
+train:
+  holdout: 100

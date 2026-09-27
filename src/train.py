@@ -168,6 +168,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--seq-weight-high', type=float, default=SEQ_WEIGHT_HIGH,
                         help='--seq-weight: вес самой бурной; low·high = 1 держит '
                              'геометрическое среднее 1')
+    parser.add_argument('--weight-power', type=float, default=1.0,
+                        help='вес строки |clip y|^p; 1 — как в метрике, 0 — обычный MSE')
     parser.add_argument('--d-model', type=int, default=64, help='res-*: ширина потока')
     parser.add_argument('--ffn', type=int, default=256, help='res-*: ширина FFN до GLU')
     parser.add_argument('--beta1', type=float, default=0.9)
@@ -412,9 +414,10 @@ def main(argv=None):
     chunks_per_batch = int(np.ceil(train_x.shape[1] / args.chunk))
     if args.window:
         if (train_t is not None or train_m is not None or horizons or feature_horizons
-                or noise_rng_needed(args) or args.gcorr_weight > 0 or args.ema > 0):
+                or noise_rng_needed(args) or args.gcorr_weight > 0 or args.ema > 0
+                or args.weight_power != 1.0):
             raise SystemExit('--window собран только для базового лосса: без учителя, маски, '
-                             'aux, шума, gcorr и EMA весов')
+                             'aux, шума, gcorr, EMA весов и --weight-power')
         if not 0 <= args.burn_in < args.window <= train_x.shape[1]:
             raise SystemExit('--window: нужно 0 ≤ --burn-in < --window ≤ длины посл.')
         # «Эпоха» — столько же обучаемых строк, сколько в проходе по целым посл.
@@ -487,6 +490,10 @@ def main(argv=None):
                 # Вес — от настоящего таргета: метрика взвешивает по нему, а
                 # учитель лишь сглаживает цель внутри этих весов.
                 weight = label.abs()
+                if args.weight_power != 1.0:
+                    # |y|^p: p < 1 сдвигает градиент к мелким движениям. Не метрика —
+                    # другой взгляд на те же данные, источник разнообразия ансамбля.
+                    weight = weight.pow(args.weight_power)
                 if t is not None:
                     label = (args.teacher_mix * label
                              + (1 - args.teacher_mix) * t[:, at:at + args.chunk].to(device))
