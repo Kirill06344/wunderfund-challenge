@@ -75,6 +75,63 @@ def adapt(model, optimizer, x, y, chunk: int, device):
     return total
 
 
+def finetune(args, features, y_all, scored, lrs, device, out, code_hash, steps):
+    """Потолок адаптации к периоду: полное дообучение на чётных, оценка на нечётных."""
+    count = len(y_all)
+    fit, test = np.arange(0, count, 2), np.arange(1, count, 2)
+    rng = np.random.default_rng(args.seed)
+    rows = []
+    y_req = y_all[test, WARMUP:]
+    s_test = scored[test]
+    report = {'args': vars(args), 'code_hash': code_hash, 'configs': []}
+    for lr in lrs:
+        model, base_args = load_base(Path(args.base), device)
+        history = []
+        if lr > 0:
+            optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+            total = args.finetune_epochs * int(np.ceil(len(fit) / args.batch)) * int(
+                np.ceil(steps / args.chunk))
+            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, total)
+            for epoch in range(args.finetune_epochs):
+                order = rng.permutation(fit)
+                running = 0.0
+                for b in range(0, len(order), args.batch):
+                    index = np.sort(order[b:b + args.batch])
+                    x = torch.from_numpy(np.asarray(features[index, :steps], dtype=np.float32)).to(device)
+                    y = torch.from_numpy(y_all[index]).to(device)
+                    model.train()
+                    hiddens = model.zero_state(len(index), device)
+                    for at in range(0, steps, args.chunk):
+                        label = torch.clamp(y[:, at:at + args.chunk], -METRIC_CLIP, METRIC_CLIP)
+                        weight = label.abs()
+                        if at < WARMUP:
+                            weight[:, :WARMUP - at] = 0.0
+                        prediction, *hiddens = model(x[:, at:at + args.chunk], *hiddens)
+                        loss = weighted_mse(prediction, label, weight)
+                        optimizer.zero_grad(set_to_none=True)
+                        loss.backward()
+                        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                        optimizer.step()
+                        scheduler.step()
+                        hiddens = [h.detach() for h in hiddens]
+                        running += float(loss.detach())
+                history.append(running)
+                print(f'lr {lr:g} эпоха {epoch + 1}: loss {running:.2f}', flush=True)
+        p = np.empty((len(test), steps - WARMUP, N_TARGETS), dtype=np.float32)
+        for b in range(0, len(test), args.batch):
+            index = test[b:b + args.batch]
+            x = torch.from_numpy(np.asarray(features[index, :steps], dtype=np.float32)).to(device)
+            p[b:b + len(index)] = predict(model, x, args.chunk, device)
+        total_s, sides = global_weighted_pearson(y_req[s_test], p[s_test])
+        outside, _ = global_weighted_pearson(y_req[~s_test], p[~s_test])
+        report['configs'].append({'lr': lr, 'scored': total_s, 'sides': sides,
+                                  'unscored': outside, 'loss': history})
+        rows.append(f'| {lr:g} | {total_s:.5f} | {outside:.5f} |')
+        print(rows[-1], flush=True)
+    (out / 'finetune_report.json').write_text(json.dumps(report, indent=2))
+    print('| lr | нечёт скор. | нечёт вне маски |\n|---|---:|---:|\n' + '\n'.join(rows), flush=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', required=True, help='features.npy/targets.npy valid')
@@ -90,6 +147,10 @@ def main(argv=None):
     parser.add_argument('--blocks', type=int, default=8, help='отчёт по блокам посл.')
     parser.add_argument('--sequences', type=int, default=0, help='смоук: только первые N')
     parser.add_argument('--steps-per-sequence', type=int, default=0, help='смоук')
+    parser.add_argument('--finetune-epochs', type=int, default=0,
+                        help='вместо онлайна: дообучить на чётных посл. столько эпох '
+                             '(батч --batch, lr по косинусу к нулю), скорить нечётные')
+    parser.add_argument('--batch', type=int, default=32)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--require-gpu', action='store_true')
     parser.add_argument('--expect-code-hash', default='')
@@ -114,6 +175,8 @@ def main(argv=None):
     scored = np.asarray(mask[:count, WARMUP:steps], dtype=bool)
 
     lrs = [float(v) for v in args.lrs.split(',')]
+    if args.finetune_epochs:
+        return finetune(args, features, y_all, scored, lrs, device, out, code_hash, steps)
     models, optimizers = [], []
     for lr in lrs:
         model, base_args = load_base(Path(args.base), device)
