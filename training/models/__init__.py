@@ -16,6 +16,7 @@ ARCHITECTURES = ('gru', 'lstm', 'ssm', 'ssm-lstm', 'tcn')
 
 def build(arch: str, hidden: int, layers: int, standardize: bool = False,
           ema_scales: tuple = (), head_hidden: int = 0, dropout: float = 0.0,
+          num_embed: str = '', a7_embed: int = 0, a7_count: int = 0,
           **extra) -> StackBase:
     """`extra` — ключи, специфичные для архитектуры (`state_dim`, `memory_out`…)."""
     if arch in CELLS:
@@ -23,7 +24,10 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
             raise ValueError(f'{arch} не принимает {sorted(extra)}')
         return RecurrentStack(cell=arch, hidden=hidden, layers=layers,
                               standardize=standardize, ema_scales=ema_scales,
-                              head_hidden=head_hidden, dropout=dropout)
+                              head_hidden=head_hidden, dropout=dropout,
+                              num_embed=num_embed, a7_embed=a7_embed, a7_count=a7_count)
+    if num_embed or a7_embed:
+        raise ValueError(f'{arch}: эмбеддинги входа есть только у gru/lstm')
     if dropout:
         raise ValueError(f'{arch}: dropout есть только у gru/lstm')
     if arch in ('ssm', 'ssm-lstm'):

@@ -87,6 +87,7 @@ import torch.nn as nn
 
 from training.codehash import package_hash
 from training.models import ARCHITECTURES, N_FEATURES, N_TARGETS, ZeroStateWrapper, build
+from training.models.base import A7_INDEX
 
 WARMUP = 99
 METRIC_CLIP = 2.0
@@ -313,6 +314,34 @@ def sequence_weights(features, index: int = A6_INDEX,
     rank = np.empty(count, dtype=np.float64)
     rank[order] = np.arange(count) / max(1, count - 1)
     return low * (high / low) ** rank, volatility
+
+
+def embedding_stats(features, kind: str, bins: int, stride: int, limit: int = 400):
+    """Буферы эмбеддинга по прореженной выборке train: (lo, inv), оба (K, 112).
+
+    ple: границы K бинов — квантили колонки; бин k кодируется как
+    clamp((x − q_k)/(q_{k+1} − q_k), 0, 1). У дискретных колонок соседние
+    квантили совпадают — ширина бина снизу ограничена 1e-6 от std колонки.
+    relu: одна строка — среднее и 1/std, эмбеддинг обучаемый.
+    """
+    step = max(1, len(features) // limit) if limit else 1
+    rows = np.concatenate([np.asarray(features[i, WARMUP::stride], dtype=np.float32)
+                           for i in range(0, len(features), step)])
+    std = rows.std(0) + 1e-6
+    if kind == 'relu':
+        lo = np.repeat(rows.mean(0)[None], bins, 0)
+        inv = np.repeat((1.0 / std)[None], bins, 0)
+        return lo.astype(np.float32), inv.astype(np.float32), len(rows)
+    edges = np.quantile(rows, np.linspace(0, 1, bins + 1), axis=0)  # (K+1, 112)
+    width = np.maximum(np.diff(edges, axis=0), 1e-6 * std)
+    return edges[:-1].astype(np.float32), (1.0 / width).astype(np.float32), len(rows)
+
+
+def a7_vocabulary(features, stride: int, limit: int = 400) -> np.ndarray:
+    step = max(1, len(features) // limit) if limit else 1
+    values = np.concatenate([np.asarray(features[i, ::stride, A7_INDEX], dtype=np.float32)
+                             for i in range(0, len(features), step)])
+    return np.unique(values)
 
 
 def sequence_energy(targets) -> np.ndarray:
@@ -704,6 +733,14 @@ def main(argv=None):
     parser.add_argument('--seq-weight-high', type=float, default=SEQ_WEIGHT_HIGH,
                         help='--seq-weight: вес самой бурной; low·high = 1 держит '
                              'геометрическое среднее 1')
+    parser.add_argument('--beta1', type=float, default=0.9)
+    parser.add_argument('--beta2', type=float, default=0.999)
+    parser.add_argument('--scheduler', choices=('onecycle', 'constant'), default='onecycle')
+    parser.add_argument('--num-embed', default='',
+                        help='нелинейный эмбеддинг каждой колонки к сырым 112: pleK '
+                             '(кусочно-линейный по K квантильным бинам train) или reluK')
+    parser.add_argument('--a7-embed', type=int, default=0,
+                        help='a7 как категория: one-hot ближайшего значения train -> Linear(·, N)')
     parser.add_argument('--seq-weight-energy', type=float, default=0.0,
                         help='домножить вес посл. на E^(-α), E — средняя энергия лосса '
                              'посл. mean|clip y|^3 (шаги ≥ 99); α = 1 уравнивает вклад '
@@ -849,9 +886,26 @@ def main(argv=None):
              if args.arch.startswith('ssm') else {})
     if args.arch == 'tcn':
         extra = {'kernel': args.kernel}
+    a7_values = None
+    if args.a7_embed:
+        a7_values = a7_vocabulary(train_x, args.stats_stride)
+        extra.update(a7_embed=args.a7_embed, a7_count=len(a7_values))
+        print(f'a7 как категория: {len(a7_values)} значений train '
+              f'({a7_values.min():.3f}…{a7_values.max():.3f}) -> {args.a7_embed}', flush=True)
+    if args.num_embed:
+        extra['num_embed'] = args.num_embed
     model = build(args.arch, hidden=args.hidden, layers=args.layers,
                   standardize=args.standardize, ema_scales=ema_scales,
                   head_hidden=args.head_hidden, dropout=args.dropout, **extra).to(device)
+    if args.num_embed:
+        lo, inv, rows = embedding_stats(train_x, model.embed_kind, model.embed_k,
+                                        args.stats_stride)
+        model.set_embedding_stats(lo=torch.from_numpy(lo).to(device),
+                                  inv=torch.from_numpy(inv).to(device))
+        print(f'эмбеддинг чисел {args.num_embed}: по {rows} строкам, вход сети '
+              f'{model.input_width}', flush=True)
+    if a7_values is not None:
+        model.set_embedding_stats(a7_values=torch.from_numpy(a7_values).to(device))
     scan_gap = None
     if ema_scales:
         scan_gap = check_ema_scan(model, device)
@@ -902,7 +956,8 @@ def main(argv=None):
               f'{time.perf_counter() - started_stats:.0f} с', flush=True)
     parameters = sum(p.numel() for p in model.parameters())
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
-                                  weight_decay=args.weight_decay)
+                                  weight_decay=args.weight_decay,
+                                  betas=(args.beta1, args.beta2))
     batches_per_epoch = max(1, int(np.ceil(len(train_x) / args.batch)))
     chunks_per_batch = int(np.ceil(train_x.shape[1] / args.chunk))
     if args.window:
@@ -918,9 +973,12 @@ def main(argv=None):
         chunks_per_batch = 1
         print(f'окна: {args.window} шагов, разгон {args.burn_in}, {args.batch} окон в батче, '
               f'{batches_per_epoch} шагов оптимизатора на эпоху', flush=True)
-    scheduler = torch.optim.lr_scheduler.OneCycleLR(
-        optimizer, max_lr=args.lr, pct_start=0.15,
-        total_steps=max(1, args.epochs * batches_per_epoch * chunks_per_batch))
+    if args.scheduler == 'onecycle':
+        scheduler = torch.optim.lr_scheduler.OneCycleLR(
+            optimizer, max_lr=args.lr, pct_start=0.15,
+            total_steps=max(1, args.epochs * batches_per_epoch * chunks_per_batch))
+    else:  # постоянный lr: без отжига последняя эпоха не «садится», смотреть и лучшую
+        scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: 1.0)
     print(f'архитектура: {args.arch}, ширина {args.hidden}, слоёв {args.layers}, '
           f'состояний в графе {len(model.state_names())} '
           f'({", ".join(model.state_names())})', flush=True)

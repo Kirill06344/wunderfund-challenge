@@ -23,10 +23,12 @@ CELLS = {'gru': nn.GRU, 'lstm': nn.LSTM}
 class RecurrentStack(StackBase):
     def __init__(self, cell: str = 'gru', hidden: int = 128, layers: int = 2,
                  standardize: bool = False, ema_scales: tuple = (),
-                 head_hidden: int = 0, dropout: float = 0.0):
+                 head_hidden: int = 0, dropout: float = 0.0, num_embed: str = '',
+                 a7_embed: int = 0, a7_count: int = 0):
         if cell not in CELLS:
             raise ValueError(f'неизвестная ячейка {cell!r}, есть {sorted(CELLS)}')
-        super().__init__(standardize=standardize, ema_scales=ema_scales)
+        super().__init__(standardize=standardize, ema_scales=ema_scales,
+                         num_embed=num_embed, a7_embed=a7_embed)
         self.cell = cell
         self.hidden = hidden
         # Dropout на выходе каждого слоя (между слоями и перед головой); только в
@@ -38,6 +40,7 @@ class RecurrentStack(StackBase):
             CELLS[cell](self.input_width if i == 0 else hidden, hidden, batch_first=True)
             for i in range(layers))
         self.reg_head = self.make_head(hidden, head_hidden)
+        self.build_embeddings(a7_count)
 
     # ── контракт ────────────────────────────────────────────────────────────
 

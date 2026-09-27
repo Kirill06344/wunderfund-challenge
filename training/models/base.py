@@ -32,6 +32,7 @@ import torch.nn as nn
 
 N_FEATURES = 112
 N_TARGETS = 2
+A7_INDEX = 111  # a7 в utils.FEATURE_COLUMNS: дискретный, 108 значений на valid
 
 
 class SplitHead(nn.Module):
@@ -59,9 +60,39 @@ class SplitHead(nn.Module):
 class StackBase(nn.Module):
     """Входной конвейер плюс контракт состояний. Сама сеть — в наследнике."""
 
-    def __init__(self, standardize: bool = False, ema_scales: tuple = ()):
+    def __init__(self, standardize: bool = False, ema_scales: tuple = (),
+                 num_embed: str = '', a7_embed: int = 0):
         super().__init__()
         self.ema_scales = tuple(float(s) for s in ema_scales)
+        # Эмбеддинг чисел: к 112 сырым признакам добавляется нелинейное
+        # преобразование каждой колонки по отдельности. `pleK` — кусочно-линейное
+        # кодирование по K квантильным бинам колонки (без параметров: первый слой
+        # сети сам собирает из бинов свою кривую на колонку); `reluK` — K
+        # обучаемых relu(a·x̂ + b) на колонку по стандартизованному x̂. У каждой
+        # колонки своё неизвестное преобразование анонимизации, а первый слой
+        # рекуррентной ячейки линеен по входу — распрямлять его приходится внутри.
+        # Параметры создаются в `build_embeddings()` после всех модулей сети,
+        # чтобы веса ствола выбирались из RNG как в контроле.
+        if ema_scales and (num_embed or a7_embed):
+            raise ValueError('эмбеддинги входа с --ema-scales не поддержаны')
+        if standardize and (num_embed or a7_embed):
+            raise ValueError('эмбеддинги входа с --standardize не поддержаны')
+        self.num_embed = num_embed
+        self.embed_kind = num_embed.rstrip('0123456789')
+        self.embed_k = int(num_embed[len(self.embed_kind):] or 0)
+        if self.embed_kind not in ('', 'ple', 'relu') or (num_embed and self.embed_k < 1):
+            raise ValueError(f'--num-embed: pleK или reluK, а не {num_embed!r}')
+        self.a7_embed = a7_embed
+        self.num_embed_params = None
+        self.a7_linear = None
+        # Буферы заполняет трейнер статистиками train (`set_embedding_stats`).
+        # Только при включённом эмбеддинге: иначе у старых чекпойнтов не
+        # хватило бы ключей в state_dict.
+        if num_embed:
+            self.register_buffer('embed_lo', torch.zeros(self.embed_k, N_FEATURES))
+            self.register_buffer('embed_inv', torch.ones(self.embed_k, N_FEATURES))
+        if a7_embed:
+            self.register_buffer('a7_values', torch.zeros(1))
         # Буферы, а не параметры: статистики фиксированы данными и не учатся.
         # При экспорте они вшиваются в веса и из графа исчезают.
         self.standardize = standardize
@@ -84,7 +115,47 @@ class StackBase(nn.Module):
 
     @property
     def input_width(self) -> int:
-        return N_FEATURES * (1 + len(self.ema_scales))
+        return (N_FEATURES * (1 + len(self.ema_scales)) + N_FEATURES * self.embed_k
+                + self.a7_embed)
+
+    def build_embeddings(self, a7_count: int = 0) -> None:
+        """Параметры эмбеддингов — после всех модулей сети (см. `__init__`)."""
+        if self.embed_kind == 'relu':
+            self.num_embed_params = nn.Parameter(torch.cat([
+                torch.randn(1, self.embed_k, N_FEATURES),
+                torch.rand(1, self.embed_k, N_FEATURES) * 2 - 1]))
+        if self.a7_embed:
+            if a7_count < 1:
+                raise ValueError('a7_embed: нужно число значений a7')
+            self.a7_values = torch.zeros(a7_count)
+            self.a7_linear = nn.Linear(a7_count, self.a7_embed, bias=False)
+
+    def set_embedding_stats(self, lo=None, inv=None, a7_values=None) -> None:
+        with torch.no_grad():
+            if lo is not None:
+                self.embed_lo.copy_(torch.as_tensor(lo))
+                self.embed_inv.copy_(torch.as_tensor(inv))
+            if a7_values is not None:
+                self.a7_values.copy_(torch.as_tensor(a7_values))
+
+    def embed(self, features):
+        """[x, эмбеддинги]. Без Reshape: K срезов склеиваются по последней оси,
+        так батчевый скорер делает оси графа динамическими без зашитых форм."""
+        parts = [features]
+        if self.embed_kind == 'ple':
+            for k in range(self.embed_k):
+                parts.append(torch.clamp((features - self.embed_lo[k]) * self.embed_inv[k],
+                                         0.0, 1.0))
+        elif self.embed_kind == 'relu':
+            scaled = (features - self.embed_lo[0]) * self.embed_inv[0]
+            weight, bias = self.num_embed_params[0], self.num_embed_params[1]
+            for k in range(self.embed_k):
+                parts.append(torch.relu(scaled * weight[k] + bias[k]))
+        if self.a7_linear is not None:
+            distance = torch.abs(features[..., A7_INDEX:A7_INDEX + 1] - self.a7_values)
+            onehot = (distance <= distance.min(-1, keepdim=True).values).float()
+            parts.append(self.a7_linear(onehot))
+        return torch.cat(parts, -1) if len(parts) > 1 else features
 
     @property
     def ema_width(self) -> int:
@@ -135,6 +206,8 @@ class StackBase(nn.Module):
         out = features
         if self.standardize:
             out = (out - self.feat_shift) * self.feat_scale
+        if self.num_embed or self.a7_embed:
+            return self.embed(out), ()
         if not self.ema_scales:
             return out, ()
         out, next_ema = self.augment(out, states[self.n_net_states])
