@@ -12,7 +12,7 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 
-from src.models import N_FEATURES, ZeroStateWrapper
+from src.models import N_FEATURES, DistHead, ZeroStateWrapper
 
 
 
@@ -92,11 +92,30 @@ class AugmentedInput(nn.Module):
         return (prediction, *outgoing)
 
 
+def fuse_dist_head(model, folded, device):
+    """DistHead → FusedDistHead (меньше узлов в шаговом графе); выход тот же с точностью до ε."""
+    if not isinstance(getattr(folded, 'reg_head', None), DistHead):
+        return folded
+    if folded is model:
+        folded = copy.deepcopy(model)
+    folded.reg_head = folded.reg_head.fused()
+    folded.eval()
+    sample = torch.randn(1, 64, N_FEATURES, device=device) * 1.5
+    with torch.no_grad():
+        before = model(sample, *model.zero_state(1, device))[0]
+        after = folded(sample, *folded.zero_state(1, device))[0]
+    gap = float((before - after).abs().max())
+    if gap > 1e-3:
+        raise SystemExit(f'свёрнутая распределительная голова разошлась с моделью: max|Δ| = {gap:.2e}')
+    return folded
+
+
 def prepare_export(model, device):
     model.eval()
     folded = fold_standardization(model)
     if folded is not model:
         check_folding(model, folded, device)
+    folded = fuse_dist_head(model, folded, device)
     folded.eval()
     return folded
 

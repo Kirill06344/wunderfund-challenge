@@ -115,6 +115,36 @@ class DistHead(nn.Module):
             preds.append(torch.matmul(prob, moment) / (torch.matmul(prob, weight) + 1e-6))
         return torch.cat(preds, -1)
 
+    def fused(self) -> 'FusedDistHead':
+        """Та же голова для инференса в 7 узлов графа вместо 13 (см. FusedDistHead)."""
+        return FusedDistHead(self)
+
+
+class FusedDistHead(nn.Module):
+    """Декодирование DistHead, свёрнутое для шагового графа: по таргету Gemm → Softmax → MatMul.
+
+    Σπ·|v|·v / Σπ·|v| = Σ softmax(l + log|v|)·v по корзинам с v ≠ 0: вес |v| уходит в смещение
+    логитов, нулевая корзина выпадает (её вклад в обе суммы — ноль). 7 узлов вместо 13, формы
+    динамические (Reshape запёк бы размер батча). Отличие от DistHead — только отсутствие
+    ε = 1e-6 в знаменателе. Только для экспорта.
+    """
+
+    def __init__(self, head: DistHead):
+        super().__init__()
+        keep = head.values != 0
+        values = head.values[keep]
+        self.heads = nn.ModuleList()
+        for h in head.heads:
+            lin = nn.Linear(h.in_features, int(keep.sum()))
+            with torch.no_grad():
+                lin.weight.copy_(h.weight[keep])
+                lin.bias.copy_(h.bias[keep] + values.abs().log())
+            self.heads.append(lin)
+        self.register_buffer('values', values.clone().unsqueeze(-1))
+
+    def forward(self, out):
+        return torch.cat([torch.matmul(torch.softmax(h(out), -1), self.values) for h in self.heads], -1)
+
 
 class StackBase(nn.Module):
     """Входной конвейер плюс контракт состояний. Сама сеть — в наследнике."""
