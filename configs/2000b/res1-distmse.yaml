@@ -1,0 +1,6 @@
+note: "residual 1 блок (LSTM-96) + распределительная голова + wMSE: складываются ли два улучшения"
+extends: res1.yaml
+slug: wnn-res-2000-b1-l96-distmse
+train:
+  dist: true
+  dist_mse: 1.0

@@ -14,7 +14,7 @@ from score_batch import batchify  # noqa: E402
 
 # EMA-граф и TCN для батча нужны отдельные *_batch.onnx — здесь только шаговые.
 STEP = ['gru', 'lstm', 'lstm-ple', 'lstm-relu', 'lstm-plp', 'lstm-fc', 'lstm-a7', 'res-lstm',
-        'res-gru', 'milstm', 'lstm-side', 'lstm-heads', 'lstm-dist']
+        'res-gru', 'milstm', 'lstm-side', 'lstm-heads', 'lstm-dist', 'res-lstm-dist']
 # Рекуррентность развёрнута в обычные узлы: батчевый скорер такой граф не берёт (и должен
 # отказать громко, а не посчитать чепуху) — valid для них считает построчный скорер.
 UNROLLED = {'milstm'}

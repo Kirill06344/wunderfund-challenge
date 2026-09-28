@@ -29,8 +29,8 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
                               head_hidden=head_hidden, dropout=dropout,
                               num_embed=num_embed, a7_embed=a7_embed, a7_count=a7_count,
                               side_mlp=side_mlp, heads=heads, dist_bins=dist_bins)
-    if side_mlp or heads > 1 or dist_bins:
-        raise ValueError(f'{arch}: --side-mlp, --heads и --dist есть только у gru/lstm/milstm')
+    if side_mlp or heads > 1 or (dist_bins and not arch.startswith('res-')):
+        raise ValueError(f'{arch}: --side-mlp и --heads есть только у gru/lstm/milstm, --dist — ещё у res-*')
     if arch == 'mlp':
         if standardize or head_hidden or num_embed or a7_embed or extra:
             raise ValueError('mlp: только --hidden, --layers, --ema-scales, --dropout')
@@ -42,7 +42,7 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
             raise ValueError(f'{arch}: без --ema-scales/--head-hidden/--dropout/--standardize')
         return ResidualStack(cell=arch[4:], hidden=hidden, layers=layers,
                              standardize=standardize, num_embed=num_embed,
-                             a7_embed=a7_embed, a7_count=a7_count, **extra)
+                             a7_embed=a7_embed, a7_count=a7_count, **extra, dist_bins=dist_bins)
     if num_embed or a7_embed:
         raise ValueError(f'{arch}: эмбеддинги входа есть только у gru/lstm')
     if dropout:

@@ -19,7 +19,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-from .base import N_TARGETS, StackBase
+from .base import DistHead, N_TARGETS, StackBase
 from .recurrent import CELLS
 
 
@@ -49,7 +49,7 @@ class ResidualBlock(nn.Module):
 class ResidualStack(StackBase):
     def __init__(self, cell: str = 'lstm', hidden: int = 96, layers: int = 2,
                  d_model: int = 64, ffn: int = 256, standardize: bool = False,
-                 num_embed: str = '', a7_embed: int = 0, a7_count: int = 0):
+                 num_embed: str = '', a7_embed: int = 0, a7_count: int = 0, dist_bins: int = 0):
         if cell not in CELLS:
             raise ValueError(f'неизвестная ячейка {cell!r}')
         if ffn % 2:
@@ -60,7 +60,8 @@ class ResidualStack(StackBase):
         self.inp = nn.Linear(self.input_width, d_model)
         self.blocks = nn.ModuleList(ResidualBlock(cell, d_model, hidden, ffn)
                                     for _ in range(layers))
-        self.reg_head = nn.Linear(d_model, N_TARGETS)
+        # Распределительная голова (--dist) — та же, что у RecurrentStack; иначе прежний Linear.
+        self.reg_head = DistHead(d_model, dist_bins) if dist_bins else nn.Linear(d_model, N_TARGETS)
         self.build_embeddings(a7_count)
 
     @property
