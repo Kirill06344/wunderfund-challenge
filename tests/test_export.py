@@ -13,7 +13,11 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from score_batch import batchify  # noqa: E402
 
 # EMA-граф и TCN для батча нужны отдельные *_batch.onnx — здесь только шаговые.
-STEP = ['gru', 'lstm', 'lstm-ple', 'lstm-relu', 'lstm-a7', 'res-lstm', 'res-gru']
+STEP = ['gru', 'lstm', 'lstm-ple', 'lstm-relu', 'lstm-plp', 'lstm-fc', 'lstm-a7', 'res-lstm',
+        'res-gru', 'milstm']
+# Рекуррентность развёрнута в обычные узлы: батчевый скорер такой граф не берёт (и должен
+# отказать громко, а не посчитать чепуху) — valid для них считает построчный скорер.
+UNROLLED = {'milstm'}
 
 
 @pytest.mark.parametrize('name', STEP)
@@ -37,6 +41,10 @@ def test_step_graph_matches_torch_and_batchifies(name, tmp_path):
         states = out[1:]
     np.testing.assert_allclose(np.stack(rows), expected, rtol=1e-4, atol=1e-5)
 
+    if name in UNROLLED:
+        with pytest.raises(ValueError, match='не принадлежат ни одному op RNN'):
+            batchify(path)
+        return
     batch = ort.InferenceSession(batchify(path), providers=['CPUExecutionProvider'])
     zeros = [np.repeat(s.numpy(), 2, axis=1) for s in model.zero_state(1, 'cpu')]
     both = np.concatenate([x.numpy(), x.numpy()])

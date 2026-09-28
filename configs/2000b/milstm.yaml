@@ -1,0 +1,7 @@
+note: LSTM-96 с multiplicative integration (α⊙Wx⊙Uh + β₁⊙Uh + β₂⊙Wx + b); своя ячейка без cuDNN — медленнее
+extends: ctl.yaml
+slug: wnn-milstm-2000-h96
+kaggle:
+  timeout_minutes: 300
+train:
+  arch: milstm

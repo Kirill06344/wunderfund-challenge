@@ -13,7 +13,7 @@ from .residual import ResidualStack
 from .ssm import SSMStack, diagonal_scan
 from .tcn import TCNStack, ZeroStateWrapper
 
-ARCHITECTURES = ('gru', 'lstm', 'ssm', 'ssm-lstm', 'tcn', 'res-lstm', 'res-gru', 'mlp')
+ARCHITECTURES = ('gru', 'lstm', 'milstm', 'ssm', 'ssm-lstm', 'tcn', 'res-lstm', 'res-gru', 'mlp')
 
 
 def build(arch: str, hidden: int, layers: int, standardize: bool = False,

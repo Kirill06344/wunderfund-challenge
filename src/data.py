@@ -104,13 +104,14 @@ def embedding_stats(features, kind: str, bins: int, stride: int, limit: int = 40
     ple: границы K бинов — квантили колонки; бин k кодируется как
     clamp((x − q_k)/(q_{k+1} − q_k), 0, 1). У дискретных колонок соседние
     квантили совпадают — ширина бина снизу ограничена 1e-6 от std колонки.
-    relu: одна строка — среднее и 1/std, эмбеддинг обучаемый.
+    relu, fc: среднее и 1/std (строка повторена `bins` раз), эмбеддинг обучаемый.
+    plp: границы как у ple.
     """
     step = max(1, len(features) // limit) if limit else 1
     rows = np.concatenate([np.asarray(features[i, WARMUP::stride], dtype=np.float32)
                            for i in range(0, len(features), step)])
     std = rows.std(0) + 1e-6
-    if kind == 'relu':
+    if kind in ('relu', 'fc'):
         lo = np.repeat(rows.mean(0)[None], bins, 0)
         inv = np.repeat((1.0 / std)[None], bins, 0)
         return lo.astype(np.float32), inv.astype(np.float32), len(rows)

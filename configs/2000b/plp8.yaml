@@ -1,0 +1,5 @@
+note: исправленный ple — центрированные коды 8 бинов + проекция 8 → 4 на колонку, ReLU (ple8 недоучивался)
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-plp8
+train:
+  num_embed: plp8

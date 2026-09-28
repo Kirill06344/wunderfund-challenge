@@ -1,0 +1,5 @@
+note: нелинейный кросс-колоночный энкодер SiLU(Linear(112 → 128)) по стандартизованному входу, к сырым 112
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-fc128
+train:
+  num_embed: fc128

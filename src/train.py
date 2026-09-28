@@ -196,8 +196,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--beta2', type=float, default=0.999)
     parser.add_argument('--scheduler', choices=('onecycle', 'constant'), default='onecycle')
     parser.add_argument('--num-embed', default='',
-                        help='нелинейный эмбеддинг каждой колонки к сырым 112: pleK '
-                             '(кусочно-линейный по K квантильным бинам train) или reluK')
+                        help='нелинейный эмбеддинг входа к сырым 112: pleK (кусочно-линейный '
+                             'по K квантильным бинам train), reluK, plpK (центрированный ple '
+                             '+ проекция K → 4 на колонку, ReLU) или fcN (SiLU(Linear(112 → N))')
     parser.add_argument('--a7-embed', type=int, default=0,
                         help='a7 как категория: one-hot ближайшего значения train -> Linear(·, N)')
     parser.add_argument('--seq-weight-energy', type=float, default=0.0,
@@ -370,7 +371,7 @@ def main(argv=None):
                   standardize=args.standardize, ema_scales=ema_scales,
                   head_hidden=args.head_hidden, dropout=args.dropout, **extra).to(device)
     if args.num_embed:
-        lo, inv, rows = embedding_stats(train_x, model.embed_kind, model.embed_k,
+        lo, inv, rows = embedding_stats(train_x, model.embed_kind, model.embed_stat_rows,
                                         args.stats_stride)
         model.set_embedding_stats(lo=torch.from_numpy(lo).to(device),
                                   inv=torch.from_numpy(inv).to(device))

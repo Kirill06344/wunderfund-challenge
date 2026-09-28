@@ -16,6 +16,9 @@ SMALL = {
     'lstm-ema': dict(arch='lstm', hidden=8, layers=1, ema_scales=(4.0, 16.0)),
     'lstm-ple': dict(arch='lstm', hidden=8, layers=1, num_embed='ple3'),
     'lstm-relu': dict(arch='lstm', hidden=8, layers=1, num_embed='relu2'),
+    'lstm-plp': dict(arch='lstm', hidden=8, layers=1, num_embed='plp3'),
+    'lstm-fc': dict(arch='lstm', hidden=8, layers=1, num_embed='fc6'),
+    'milstm': dict(arch='milstm', hidden=8, layers=2),
     'lstm-a7': dict(arch='lstm', hidden=8, layers=1, a7_embed=3, a7_count=5),
     'res-lstm': dict(arch='res-lstm', hidden=8, layers=2, d_model=6, ffn=8),
     'res-gru': dict(arch='res-gru', hidden=8, layers=1, d_model=6, ffn=8),
@@ -30,7 +33,7 @@ def make_model(name):
     spec = dict(SMALL[name])
     model = build(spec.pop('arch'), **spec)
     if getattr(model, 'num_embed', ''):
-        k = model.embed_k
+        k = model.embed_stat_rows
         lo = torch.linspace(-1, 1, k).view(k, 1).repeat(1, 112)
         model.set_embedding_stats(lo=lo, inv=torch.full((k, 112), 2.0))
     if getattr(model, 'a7_linear', None) is not None:

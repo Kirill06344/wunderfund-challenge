@@ -8,6 +8,10 @@
 у LSTM два (`h` и `c`). Всё остальное совпадает, поэтому реализация одна.
 У LSTM на ту же ширину приходится четыре гейта вместо трёх, то есть примерно
 на треть больше весов и такта: LSTM-112×2 ≈ GRU-128×2 по цене.
+
+`milstm` — LSTM с multiplicative integration (Wu et al., 2016): предактивации гейтов
+`α⊙Wx⊙Uh + β₁⊙Uh + β₂⊙Wx + b` вместо `Wx + Uh + b`. Вход и состояние взаимодействуют
+внутри гейта, а не только складываются; параметров сверх LSTM — 3·4H.
 """
 from __future__ import annotations
 
@@ -17,7 +21,73 @@ import torch.nn as nn
 
 from .base import N_TARGETS, StackBase
 
-CELLS = {'gru': nn.GRU, 'lstm': nn.LSTM}
+
+
+@torch.jit.script
+def _mi_scan(gain, shift, h, c, w_hh):
+    """Цикл MI-LSTM по чанку. gain = α⊙Wx + β₁, shift = β₂⊙Wx + b: (B, T, 4H).
+
+    Предактивация на шаге — `Uh ⊙ gain_t + shift_t`: всё, что зависит только от
+    входа, посчитано заранее одним батчем, в цикле остаются матмул и поэлементное.
+    """
+    outs = []
+    for t in range(gain.size(1)):
+        g = torch.mm(h, w_hh.t()) * gain[:, t] + shift[:, t]
+        i, f, n, o = g.chunk(4, 1)
+        c = torch.sigmoid(f) * c + torch.sigmoid(i) * torch.tanh(n)
+        h = torch.sigmoid(o) * torch.tanh(c)
+        outs.append(h)
+    return torch.stack(outs, 1), h, c
+
+
+class MILSTM(nn.Module):
+    """Однослойная MI-LSTM с интерфейсом `nn.LSTM(batch_first=True)`.
+
+    Имена и формы весов — как у `nn.LSTM` (`weight_ih_l0`, …, гейты i, f, g, o), и
+    инициализируются они в том же порядке и из того же распределения: при α = 0,
+    β = 1 это ровно LSTM с теми же весами, что у контроля при том же сиде. Старт —
+    α = β₁ = β₂ = 1: LSTM плюс малый мультипликативный член (произведение двух
+    малых проекций).
+
+    При T = 1 (экспорт, инференс) шаг считается без jit — трассировка даёт плоский
+    граф без Loop. Такой граф батчевый скорер не берёт (рекуррентность развёрнута
+    в обычные узлы) — valid считать `tools/score_rowwise.py`.
+    """
+
+    def __init__(self, input_size: int, hidden_size: int, batch_first: bool = True):
+        super().__init__()
+        if not batch_first:
+            raise ValueError('MILSTM: только batch_first')
+        self.hidden_size = hidden_size
+        gates = 4 * hidden_size
+        self.weight_ih_l0 = nn.Parameter(torch.empty(gates, input_size))
+        self.weight_hh_l0 = nn.Parameter(torch.empty(gates, hidden_size))
+        self.bias_ih_l0 = nn.Parameter(torch.empty(gates))
+        self.bias_hh_l0 = nn.Parameter(torch.empty(gates))
+        bound = 1.0 / hidden_size ** 0.5
+        for weight in (self.weight_ih_l0, self.weight_hh_l0, self.bias_ih_l0, self.bias_hh_l0):
+            nn.init.uniform_(weight, -bound, bound)
+        self.alpha = nn.Parameter(torch.ones(gates))
+        self.beta1 = nn.Parameter(torch.ones(gates))
+        self.beta2 = nn.Parameter(torch.ones(gates))
+
+    def forward(self, x, state):
+        h, c = state[0][0], state[1][0]
+        wx = torch.matmul(x, self.weight_ih_l0.t())
+        gain = self.alpha * wx + self.beta1
+        shift = self.beta2 * wx + (self.bias_ih_l0 + self.bias_hh_l0)
+        if x.shape[1] == 1:
+            g = torch.matmul(h, self.weight_hh_l0.t()) * gain[:, 0] + shift[:, 0]
+            i, f, n, o = g.chunk(4, 1)
+            c = torch.sigmoid(f) * c + torch.sigmoid(i) * torch.tanh(n)
+            h = torch.sigmoid(o) * torch.tanh(c)
+            out = h.unsqueeze(1)
+        else:
+            out, h, c = _mi_scan(gain, shift, h, c, self.weight_hh_l0)
+        return out, (h.unsqueeze(0), c.unsqueeze(0))
+
+
+CELLS = {'gru': nn.GRU, 'lstm': nn.LSTM, 'milstm': MILSTM}
 
 
 class RecurrentStack(StackBase):
@@ -46,7 +116,7 @@ class RecurrentStack(StackBase):
 
     @property
     def states_per_layer(self) -> int:
-        return 2 if self.cell == 'lstm' else 1
+        return 1 if self.cell == 'gru' else 2
 
     @property
     def n_net_states(self) -> int:

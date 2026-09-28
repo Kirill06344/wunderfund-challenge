@@ -1,0 +1,7 @@
+note: residual 1 блок, GRU-96 внутри, train+valid — участник тройки L + resGRU + MLP256 (LB 0.6557 на train)
+extends: resgru1.yaml
+slug: wnn-resgru1-trval
+kaggle:
+  extra_data: [wnn-valid-full]
+train:
+  add_data: /kaggle/input/wnn-valid-full
