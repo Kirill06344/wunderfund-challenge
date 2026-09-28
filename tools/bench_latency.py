@@ -1,9 +1,9 @@
 """Замер латентности решения: мкс/строку и экстраполяция на полный тест.
 
 Локальные замеры завышают производительность, поэтому запускать под
-`taskset -c 0` и с заглушенными потоками (см. docs/pitfalls.md §1, §7).
+`taskset -c 3` (изолированное ядро) и с заглушенными потоками (см. docs/pitfalls.md §1, §7).
 
-    taskset -c 0 .venv/bin/python tools/bench_latency.py --sequences 3
+    taskset -c 3 .venv/bin/python tools/bench_latency.py --sequences 3
 """
 from __future__ import annotations
 
@@ -36,8 +36,18 @@ def check_cpu_state(allow_throttled: bool) -> None:
     online = sorted(Path('/sys/class/power_supply').glob('*/online'))
     on_ac = any(p.read_text().strip() == '1' for p in online) if online else True
 
+    # Частоту смотрим по ядрам вне nohz_full: на изолированных (2,3,6,7) тика нет, sysfs
+    # не обновляется и показывает 400 МГц при реальном полном такте (проверено циклом 28.09).
+    # Там остаётся только проверка питания — батарея и есть случай, ради которого всё это.
+    nohz = Path('/sys/devices/system/cpu/nohz_full')
+    quiet = set()
+    if nohz.exists() and nohz.read_text().strip() not in ('', '(null)'):
+        for part in nohz.read_text().strip().split(','):
+            lo, _, hi = part.partition('-')
+            quiet.update(range(int(lo), int(hi or lo) + 1))
     freqs = [int(p.read_text()) for p in
-             sorted(Path('/sys/devices/system/cpu').glob('cpu*/cpufreq/scaling_cur_freq'))]
+             sorted(Path('/sys/devices/system/cpu').glob('cpu*/cpufreq/scaling_cur_freq'))
+             if int(p.parent.parent.name[3:]) not in quiet]
     limit = Path('/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq')
     top = int(limit.read_text()) if limit.exists() else 0
     share = max(freqs) / top if freqs and top else 1.0

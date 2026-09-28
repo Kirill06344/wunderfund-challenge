@@ -85,7 +85,7 @@
         --solution runs/candidates/<N>/solution.py --sequences 5
 
     # латентность — только от сети, под taskset (скрипт сам откажется на батарее)
-    taskset -c 0 .venv/bin/python tools/bench_latency.py \
+    taskset -c 3 .venv/bin/python tools/bench_latency.py \
         --solution runs/candidates/<N>/solution.py --sequences 3
 
     # построчный контракт — финальная проверка перед сабмитом

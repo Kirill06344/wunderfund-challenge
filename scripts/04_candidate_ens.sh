@@ -97,9 +97,9 @@ fi
 
 echo
 echo "=== 2/4 латентность: baseline и кандидат в одном сеансе ==="
-taskset -c 0 "$PY" "$ROOT/tools/bench_latency.py" \
+taskset -c 3 "$PY" "$ROOT/tools/bench_latency.py" \
     --solution "$ROOT/baseline/solution.py" --sequences 3 | grep -E 'CPU:|baseline'
-BENCH=$(taskset -c 0 "$PY" "$ROOT/tools/bench_latency.py" \
+BENCH=$(taskset -c 3 "$PY" "$ROOT/tools/bench_latency.py" \
     --solution "$CAND/solution.py" --sequences 3 | awk -v n="$NAME" '$1 == n')
 [ -n "$BENCH" ] || { echo "не нашёл строку замера кандидата" >&2; exit 1; }
 echo "$BENCH"

@@ -60,12 +60,12 @@ echo "=== 1/4 батчевый скорер против построчного 
 
 echo
 echo "=== 2/4 латентность: baseline и кандидат в одном сеансе ==="
-taskset -c 0 "$PY" "$ROOT/tools/bench_latency.py" \
+taskset -c 3 "$PY" "$ROOT/tools/bench_latency.py" \
     --solution "$ROOT/baseline/solution.py" --sequences 3 | grep -E 'CPU:|baseline'
 # Строка замера подписана именем папки кандидата (bench_latency: parent.name) — ищем
 # по первому полю целиком: после переезда в runs/candidates/<slug> подстрока
 # `candidate_<slug>` не находилась, и под pipefail скрипт молча падал здесь.
-BENCH=$(taskset -c 0 "$PY" "$ROOT/tools/bench_latency.py" \
+BENCH=$(taskset -c 3 "$PY" "$ROOT/tools/bench_latency.py" \
     --solution "$CAND/solution.py" --sequences 3 | awk -v n="$(basename "$CAND")" '$1 == n')
 [ -n "$BENCH" ] || { echo "не нашёл строку замера кандидата" >&2; exit 1; }
 echo "$BENCH"

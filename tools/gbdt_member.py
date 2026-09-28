@@ -6,7 +6,10 @@ x − EMA_s для s в SPANS, EMA стартует с нуля, keep = 1 − 1/
 Прогнозы — на тех же строках valid, что `tools/dump_preds.py` (runs/preds/meta.npz), чтобы
 считать пары и составы с уже выгруженными моделями.
 
-    .venv/bin/python tools/gbdt_member.py OUT_NAME [--train-seqs 1000] [--stride 20] [--rounds 400]
+    .venv/bin/python tools/gbdt_member.py OUT_NAME [--train-seqs 1000] [--stride 20] [--rounds 400] [--threads 2]
+
+Запускать под лимитом памяти, чтобы OOM убил только его:
+    systemd-run --user --scope -p MemoryMax=7G -p MemorySwapMax=0 .venv/bin/python tools/gbdt_member.py …
 """
 import argparse
 import sys
@@ -43,29 +46,41 @@ def main():
     ap.add_argument('--stride', type=int, default=20)
     ap.add_argument('--rounds', type=int, default=400)
     ap.add_argument('--leaves', type=int, default=63)
+    ap.add_argument('--threads', type=int, default=2)
     a = ap.parse_args()
 
     feats = np.load(ROOT / 'data/subset_2000/features.npy', mmap_mode='r')
     targs = np.load(ROOT / 'data/subset_2000/targets.npy', mmap_mode='r')
-    idx = np.arange(0, len(feats), max(1, len(feats) // a.train_seqs))[:a.train_seqs]
-    sw, _ = sequence_weights(feats[idx])
-    X, Y, W = [], [], []
+    step = max(1, len(feats) // a.train_seqs)
+    idx = np.arange(0, len(feats), step)[:a.train_seqs]
+    # Срез, а не feats[idx]: индексация массивом материализует все посл. сразу (4.5 ГБ
+    # float16). Срез остаётся представлением mmap.
+    sw, _ = sequence_weights(feats[:idx[-1] + 1:step])
+    per = len(range(WARMUP, feats.shape[1], a.stride))
+    X = np.empty((len(idx) * per, feats.shape[2] * (1 + len(SPANS))), np.float32)
+    Y = np.empty((len(idx) * per, 2), np.float32)
     t0 = time.time()
+    # Сразу в общий массив. Раньше в список шли срезы [WARMUP::stride] — представления,
+    # державшие каждое полную посл. 20000×560 (45 МБ): 1000 посл. → OOM 28.09.
     for j, i in enumerate(idx):
-        x = np.asarray(feats[i], dtype=np.float64)
-        f = augment(x)[WARMUP::a.stride]
-        y = np.clip(np.asarray(targs[i, WARMUP::a.stride], dtype=np.float32), -2, 2)
-        X.append(f); Y.append(y); W.append(np.abs(y) * sw[j])
-    X = np.concatenate(X); Y = np.concatenate(Y); W = np.concatenate(W)
+        rows = slice(j * per, (j + 1) * per)
+        X[rows] = augment(np.asarray(feats[i], dtype=np.float64))[WARMUP::a.stride]
+        Y[rows] = np.clip(np.asarray(targs[i, WARMUP::a.stride], dtype=np.float32), -2, 2)
+    W = np.abs(Y) * np.repeat(sw, per)[:, None]
     print(f'обучающих строк {len(X)} × {X.shape[1]}, {time.time() - t0:.0f} с', flush=True)
 
+    # Один бинированный Dataset на оба таргета: сырой X (2+ ГБ) освобождается сразу после
+    # построения, у второго таргета меняются только метка и вес.
+    params = dict(objective='regression', learning_rate=0.05, num_leaves=a.leaves,
+                  min_data_in_leaf=200, feature_fraction=0.5, bagging_fraction=0.8,
+                  bagging_freq=1, lambda_l2=1.0, num_threads=a.threads, verbose=-1, seed=1)
+    ds = lgb.Dataset(X, Y[:, 0], weight=W[:, 0], params=params, free_raw_data=True).construct()
+    del X
     boosters = []
     for k in range(2):
         t0 = time.time()
-        ds = lgb.Dataset(X, Y[:, k], weight=W[:, k], free_raw_data=False)
-        params = dict(objective='regression', learning_rate=0.05, num_leaves=a.leaves,
-                      min_data_in_leaf=200, feature_fraction=0.5, bagging_fraction=0.8,
-                      bagging_freq=1, lambda_l2=1.0, num_threads=4, verbose=-1, seed=1)
+        ds.set_label(Y[:, k])
+        ds.set_weight(W[:, k])
         boosters.append(lgb.train(params, ds, num_boost_round=a.rounds))
         boosters[-1].save_model(str(PREDS / f'{a.name}_t{k}.txt'))
         print(f'таргет {k}: {time.time() - t0:.0f} с', flush=True)
@@ -80,7 +95,7 @@ def main():
         need = np.arange(mk.shape[0]) >= WARMUP
         rows = np.sort(np.concatenate([np.flatnonzero(mk), np.flatnonzero(need & ~mk)[::10]]))
         f = augment(np.asarray(vfeat[g], dtype=np.float64))[rows]
-        out.append(np.stack([b.predict(f, num_threads=4) for b in boosters], 1).astype(np.float32))
+        out.append(np.stack([b.predict(f, num_threads=a.threads) for b in boosters], 1).astype(np.float32))
     pred = np.concatenate(out)
     meta = np.load(PREDS / 'meta.npz')
     assert len(pred) == len(meta['y']), (len(pred), len(meta['y']))
