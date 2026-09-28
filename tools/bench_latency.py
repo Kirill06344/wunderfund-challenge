@@ -36,7 +36,7 @@ def check_cpu_state(allow_throttled: bool) -> None:
     online = sorted(Path('/sys/class/power_supply').glob('*/online'))
     on_ac = any(p.read_text().strip() == '1' for p in online) if online else True
 
-    # Частоту смотрим по ядрам вне nohz_full: на изолированных (2,3,6,7) тика нет, sysfs
+    # Частоту смотрим по ядрам вне nohz_full: на таких ядрах тика нет, sysfs
     # не обновляется и показывает 400 МГц при реальном полном такте (проверено циклом 28.09).
     # Там остаётся только проверка питания — батарея и есть случай, ради которого всё это.
     nohz = Path('/sys/devices/system/cpu/nohz_full')
