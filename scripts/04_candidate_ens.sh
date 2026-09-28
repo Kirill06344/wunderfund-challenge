@@ -6,6 +6,7 @@
 #       stem — model_last (по умолчанию), model или model_ema
 #   FORCE=1 scripts/04_candidate_ens.sh …   — по такту только предупредить
 #   QUANT=int8 scripts/04_candidate_ens.sh … — квантовать склеенный граф (quantize_dynamic)
+#   WEIGHTS=0.5,0.33,0.17 scripts/04_candidate_ens.sh … — веса участников вместо 1/N (сумма 1)
 #
 # Один граф вместо нескольких `session.run` на строку: пара через два вызова
 # (solution_ens.py) стоила 61.83 мкс, склеенная — 55 (docs/results/ensembles.md).
@@ -49,7 +50,9 @@ for SPEC in "$@"; do
     echo "участник: $SLUG ($STEM) — $((SIZE / 1024)) КБ"
 done
 
-"$PY" "$ROOT/tools/fuse_ensemble.py" --out "$CAND/model.onnx" "${STEP[@]}"
+WEIGHT_ARGS=()
+[ -n "${WEIGHTS:-}" ] && WEIGHT_ARGS=(--weights "$WEIGHTS")
+"$PY" "$ROOT/tools/fuse_ensemble.py" --out "$CAND/model.onnx" "${WEIGHT_ARGS[@]}" "${STEP[@]}"
 cp "$ROOT/submission/solution.py" "$CAND/solution.py"
 # По весу не отказываем: стены на 1 МБ в данных нет (обоснование — 04_candidate.sh).
 echo "сумма участников $((TOTAL / 1024)) КБ, склеенный граф $(( $(stat -c%s "$CAND/model.onnx") / 1024 )) КБ"
@@ -62,7 +65,7 @@ WARN_US=48
 echo
 echo "=== 1/4 склеенный граф построчно против среднего батчевых прогонов ==="
 "$PY" "$ROOT/tools/check_ensemble_equiv.py" --solution "$CAND/solution.py" \
-    "${BATCH[@]}" --sequences 5 | tail -7
+    "${BATCH[@]}" "${WEIGHT_ARGS[@]}" --sequences 5 | tail -7
 
 if [ "${QUANT:-}" = int8 ]; then
     echo

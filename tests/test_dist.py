@@ -25,3 +25,19 @@ def test_labels_map_exactly_to_vocabulary():
     mids = (values[1:] + values[:-1]) / 2
     idx = torch.bucketize(values.contiguous(), mids)
     assert torch.equal(idx, torch.arange(len(values)))
+
+
+def test_export_after_training_step(tmp_path):
+    """После шага обучения DistHead держит логиты с графом автоградa — экспорт не должен падать."""
+    from src.export import export_onnx
+    from tests.conftest import SMALL
+    from src.models import build
+    for name in ('lstm-dist', 'mlp-dist'):
+        model = build(**SMALL[name])
+        model.reg_head.set_values(torch.linspace(-2, 2, 5))
+        model.train()
+        x = torch.randn(2, 16, 112)
+        out = model(x, *model.zero_state(2, torch.device('cpu')))[0]
+        out.sum().backward()
+        assert model.reg_head.last_logits is not None
+        export_onnx(model, tmp_path / f'{name}.onnx', torch.device('cpu'))

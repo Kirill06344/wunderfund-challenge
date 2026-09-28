@@ -50,7 +50,10 @@ def main():
     parser.add_argument('--sequences', type=int, default=5)
     parser.add_argument('--batch', type=int, default=8)
     parser.add_argument('--threads', type=int, default=4)
+    parser.add_argument('--weights', default='', help='веса участников, как у fuse_ensemble.py')
     args = parser.parse_args()
+    weights = ([np.float32(w) for w in args.weights.split(',')] if args.weights
+               else None)
 
     parquet = pq.ParquetFile(args.validation)
     groups = range(min(args.sequences, parquet.num_row_groups))
@@ -69,10 +72,15 @@ def main():
         stacked = np.stack([item[1] for item in read])
         # Порядок слагаемых — порядок --onnx; в решении он задан сортировкой
         # имён файлов, и вызывающий скрипт передаёт графы в том же порядке.
-        summed = runners[0].run(stacked)
-        for runner in runners[1:]:
-            summed = summed + runner.run(stacked)
-        batch_predictions = summed / np.float32(len(runners))
+        if weights is None:
+            summed = runners[0].run(stacked)
+            for runner in runners[1:]:
+                summed = summed + runner.run(stacked)
+            batch_predictions = summed / np.float32(len(runners))
+        else:   # та же арифметика, что в графе: вес на каждого, затем сумма по порядку
+            batch_predictions = runners[0].run(stacked) * weights[0]
+            for runner, weight in zip(runners[1:], weights[1:]):
+                batch_predictions = batch_predictions + runner.run(stacked) * weight
 
         for (seq, features, targets, mask, _), batched in zip(read, batch_predictions):
             rowwise = np.full((SEQUENCE_LENGTH, 2), np.nan, dtype=np.float32)

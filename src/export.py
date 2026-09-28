@@ -112,6 +112,9 @@ def fuse_dist_head(model, folded, device):
 
 def prepare_export(model, device):
     model.eval()
+    # Логиты последнего шага обучения (DistHead) держат граф автоградa: deepcopy на них падает.
+    if getattr(getattr(model, 'reg_head', None), 'last_logits', None) is not None:
+        model.reg_head.last_logits = None
     folded = fold_standardization(model)
     if folded is not model:
         check_folding(model, folded, device)
