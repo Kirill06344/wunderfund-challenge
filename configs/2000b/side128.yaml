@@ -1,0 +1,5 @@
+note: параллельная MLP-ветка по текущему шагу (112 → 128 → 128, SiLU), голова видит [h_t, MLP(x̂_t)]
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-side128
+train:
+  side_mlp: 128

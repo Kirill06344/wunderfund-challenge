@@ -19,7 +19,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from .base import N_TARGETS, StackBase
+from .base import N_FEATURES, N_TARGETS, StackBase
 
 
 
@@ -94,7 +94,7 @@ class RecurrentStack(StackBase):
     def __init__(self, cell: str = 'gru', hidden: int = 128, layers: int = 2,
                  standardize: bool = False, ema_scales: tuple = (),
                  head_hidden: int = 0, dropout: float = 0.0, num_embed: str = '',
-                 a7_embed: int = 0, a7_count: int = 0):
+                 a7_embed: int = 0, a7_count: int = 0, side_mlp: int = 0):
         if cell not in CELLS:
             raise ValueError(f'неизвестная ячейка {cell!r}, есть {sorted(CELLS)}')
         super().__init__(standardize=standardize, ema_scales=ema_scales,
@@ -109,7 +109,19 @@ class RecurrentStack(StackBase):
         self.cells = nn.ModuleList(
             CELLS[cell](self.input_width if i == 0 else hidden, hidden, batch_first=True)
             for i in range(layers))
-        self.reg_head = self.make_head(hidden, head_hidden)
+        # Параллельная MLP-ветка по текущему шагу: голова видит [h_t, MLP(x̂_t)] —
+        # текущий вход напрямую и нелинейно, в обход рекуррентности (в отличие от
+        # fcN перед RNN и FFN residual-блока после неё). Создаётся после ячеек:
+        # их веса при том же сиде те же, что у контроля; голова шире на side_mlp.
+        self.side_mlp = side_mlp
+        self.reg_head = self.make_head(hidden + side_mlp, head_hidden)
+        self.side = None
+        if side_mlp:
+            self.side = nn.Sequential(nn.Linear(N_FEATURES, side_mlp), nn.SiLU(),
+                                      nn.Linear(side_mlp, side_mlp), nn.SiLU())
+            # Стандартизация входа ветки: статистики train ставит трейнер.
+            self.register_buffer('side_shift', torch.zeros(N_FEATURES))
+            self.register_buffer('side_scale', torch.ones(N_FEATURES))
         self.build_embeddings(a7_count)
 
     # ── контракт ────────────────────────────────────────────────────────────
@@ -142,7 +154,13 @@ class RecurrentStack(StackBase):
 
     # ── прогон ──────────────────────────────────────────────────────────────
 
+    def set_side_stats(self, shift, scale) -> None:
+        with torch.no_grad():
+            self.side_shift.copy_(torch.as_tensor(shift))
+            self.side_scale.copy_(torch.as_tensor(scale))
+
     def forward_net(self, out, states):
+        net_input = out
         outgoing = []
         for i, layer in enumerate(self.cells):
             if self.states_per_layer == 2:
@@ -156,6 +174,11 @@ class RecurrentStack(StackBase):
                 out = nn.functional.dropout(out, self.dropout, training=True)
         if self.aux_head is not None and self.training:
             self.last_aux = self.aux_head(out)
+        if self.side is not None:
+            # Первые 112 колонок подготовленного входа — сами признаки шага
+            # (эмбеддинги и EMA-отклонения дописываются справа).
+            current = (net_input[..., :N_FEATURES] - self.side_shift) * self.side_scale
+            out = torch.cat([out, self.side(current)], -1)
         return self.reg_head(out), outgoing
 
     def forward(self, features, *states):

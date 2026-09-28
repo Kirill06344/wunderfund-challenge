@@ -18,7 +18,7 @@ ARCHITECTURES = ('gru', 'lstm', 'milstm', 'ssm', 'ssm-lstm', 'tcn', 'res-lstm', 
 
 def build(arch: str, hidden: int, layers: int, standardize: bool = False,
           ema_scales: tuple = (), head_hidden: int = 0, dropout: float = 0.0,
-          num_embed: str = '', a7_embed: int = 0, a7_count: int = 0,
+          num_embed: str = '', a7_embed: int = 0, a7_count: int = 0, side_mlp: int = 0,
           **extra) -> StackBase:
     """`extra` — ключи, специфичные для архитектуры (`state_dim`, `memory_out`…)."""
     if arch in CELLS:
@@ -27,7 +27,10 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
         return RecurrentStack(cell=arch, hidden=hidden, layers=layers,
                               standardize=standardize, ema_scales=ema_scales,
                               head_hidden=head_hidden, dropout=dropout,
-                              num_embed=num_embed, a7_embed=a7_embed, a7_count=a7_count)
+                              num_embed=num_embed, a7_embed=a7_embed, a7_count=a7_count,
+                              side_mlp=side_mlp)
+    if side_mlp:
+        raise ValueError(f'{arch}: --side-mlp есть только у gru/lstm/milstm')
     if arch == 'mlp':
         if standardize or head_hidden or num_embed or a7_embed or extra:
             raise ValueError('mlp: только --hidden, --layers, --ema-scales, --dropout')

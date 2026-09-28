@@ -199,6 +199,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help='нелинейный эмбеддинг входа к сырым 112: pleK (кусочно-линейный '
                              'по K квантильным бинам train), reluK, plpK (центрированный ple '
                              '+ проекция K → 4 на колонку, ReLU) или fcN (SiLU(Linear(112 → N))')
+    parser.add_argument('--side-mlp', type=int, default=0,
+                        help='параллельная MLP-ветка по текущему шагу: голова видит '
+                             '[h_t, MLP(x̂_t)], ширина N (только gru/lstm/milstm)')
     parser.add_argument('--a7-embed', type=int, default=0,
                         help='a7 как категория: one-hot ближайшего значения train -> Linear(·, N)')
     parser.add_argument('--seq-weight-energy', type=float, default=0.0,
@@ -367,6 +370,8 @@ def main(argv=None):
               f'({a7_values.min():.3f}…{a7_values.max():.3f}) -> {args.a7_embed}', flush=True)
     if args.num_embed:
         extra['num_embed'] = args.num_embed
+    if args.side_mlp:
+        extra['side_mlp'] = args.side_mlp
     model = build(args.arch, hidden=args.hidden, layers=args.layers,
                   standardize=args.standardize, ema_scales=ema_scales,
                   head_hidden=args.head_hidden, dropout=args.dropout, **extra).to(device)
@@ -379,6 +384,12 @@ def main(argv=None):
               f'{model.input_width}', flush=True)
     if a7_values is not None:
         model.set_embedding_stats(a7_values=torch.from_numpy(a7_values).to(device))
+    if args.side_mlp:
+        shift, scale, rows = embedding_stats(train_x, 'fc', 1, args.stats_stride)
+        model.set_side_stats(torch.from_numpy(shift[0]).to(device),
+                             torch.from_numpy(scale[0]).to(device))
+        print(f'MLP-ветка по текущему шагу: ширина {args.side_mlp}, '
+              f'стандартизация по {rows} строкам', flush=True)
     scan_gap = None
     if ema_scales:
         scan_gap = check_ema_scan(model, device)
