@@ -1,0 +1,5 @@
+note: "res1-distmse с весом wMSE 0.3 (CE : wMSE = 1 : 0.3) — баланс лоссов на лучшей архитектуре"
+extends: res1-distmse.yaml
+slug: wnn-res-2000-b1-l96-distmse03
+train:
+  dist_mse: 0.3

@@ -1,0 +1,6 @@
+note: "residual 1 блок с GRU-96 + распределительная голова + wMSE — кандидат в напарники R"
+extends: res1-gru.yaml
+slug: wnn-res-2000-b1-g96-distmse
+train:
+  dist: true
+  dist_mse: 1.0

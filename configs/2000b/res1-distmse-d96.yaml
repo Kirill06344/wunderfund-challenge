@@ -1,0 +1,5 @@
+note: "res1-distmse с потоком 96 вместо 64: вход 112 → 64 перед LSTM — возможное узкое место"
+extends: res1-distmse.yaml
+slug: wnn-res-2000-b1-l96-d96-distmse
+train:
+  d_model: 96
