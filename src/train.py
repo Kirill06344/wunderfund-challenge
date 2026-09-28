@@ -89,7 +89,7 @@ from src.data import (A6_INDEX, A6_NAME, HIDDEN, METRIC_CLIP, SEQ_WEIGHT_HIGH,
                            SEQ_WEIGHT_LOW, WARMUP, ConcatRows, a7_vocabulary, check_a6_index,
                            embedding_stats, feature_statistics, future_delta_scales,
                            resolve_data, resolve_file, resolve_teacher, sequence_energy,
-                           sequence_weights)
+                           sequence_weights, target_vocabulary)
 from src.export import check_ema_scan, export_batch_onnx, export_onnx, export_tcn_batch_onnx
 from src.losses import (I0_WIDTH, GlobalCorr, future_delta_loss, weighted_corr_loss,
                              weighted_mse)
@@ -206,6 +206,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help='нелинейный эмбеддинг входа к сырым 112: pleK (кусочно-линейный '
                              'по K квантильным бинам train), reluK, plpK (центрированный ple '
                              '+ проекция K → 4 на колонку, ReLU) или fcN (SiLU(Linear(112 → N))')
+    parser.add_argument('--dist', action='store_true',
+                        help='распределительная голова: вероятности 63 дискретных значений таргета, '
+                             'кросс-энтропия по всем строкам, прогноз Σπ|v|v/Σπ|v| (только gru/lstm/milstm)')
+    parser.add_argument('--dist-mse', type=float, default=0.0,
+                        help='--dist: добавить weighted MSE на декодированный прогноз с этим весом')
     parser.add_argument('--heads', type=int, default=1,
                         help='K нелинейных голов ширины --head-hidden, выход — среднее; '
                              'каждая учится на свой MSE (только gru/lstm/milstm)')
@@ -399,9 +404,24 @@ def main(argv=None):
         extra['heads'] = args.heads
         if args.loss != 'wmse':
             raise SystemExit('--heads собран только для --loss wmse')
+    dist_values = None
+    if args.dist:
+        if (args.loss != 'wmse' or args.window or args.aux_horizons or args.aux_features
+                or args.gcorr_weight > 0):
+            raise SystemExit('--dist собран только для базового лосса без окон, aux и gcorr')
+        dist_values = target_vocabulary(train_y)
+        extra['dist_bins'] = len(dist_values)
+        print(f'распределительная голова: {len(dist_values)} значений таргета '
+              f'({dist_values.min():.3f}…{dist_values.max():.3f}), '
+              f'+ weighted MSE × {args.dist_mse}', flush=True)
     model = build(args.arch, hidden=args.hidden, layers=args.layers,
                   standardize=args.standardize, ema_scales=ema_scales,
                   head_hidden=args.head_hidden, dropout=args.dropout, **extra).to(device)
+    dist_mids = None
+    if dist_values is not None:
+        model.reg_head.set_values(torch.from_numpy(dist_values).to(device))
+        values = torch.from_numpy(dist_values).to(device)
+        dist_mids = (values[1:] + values[:-1]) / 2   # метка — ближайшее значение словаря
     if args.num_embed:
         lo, inv, rows = embedding_stats(train_x, model.embed_kind, model.embed_stat_rows,
                                         args.stats_stride)
@@ -603,6 +623,22 @@ def main(argv=None):
                         if args.heads > 1:  # каждая голова — на свой лосс, не на среднее
                             loss = torch.stack([weighted_mse(p, label, weight)
                                                 for p in model.reg_head.last_heads]).mean()
+                        if dist_mids is not None:
+                            # Кросс-энтропия по всем строкам после warm-up, вес — только вес посл.:
+                            # строки с y = 0 здесь учат наравне (в weighted MSE их вес ноль).
+                            rows = torch.ones_like(label)
+                            if at < WARMUP:
+                                rows[:, :WARMUP - at] = 0.0
+                            if batch_weight is not None:
+                                rows = rows * batch_weight
+                            target_idx = torch.bucketize(label.contiguous(), dist_mids)
+                            ce = 0.0
+                            for j, logit in enumerate(model.reg_head.last_logits):
+                                per_row = torch.nn.functional.cross_entropy(
+                                    logit.reshape(-1, logit.shape[-1]).float(),
+                                    target_idx[..., j].reshape(-1), reduction='none')
+                                ce = ce + (per_row * rows[..., j].reshape(-1)).sum() / rows[..., j].sum().clamp_min(1e-9)
+                            loss = ce / len(model.reg_head.last_logits) + args.dist_mse * loss
                     if gcorr is not None:
                         loss = loss + args.gcorr_weight * gcorr(prediction, label, weight)
                     if horizons:

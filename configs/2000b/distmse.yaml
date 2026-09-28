@@ -1,0 +1,6 @@
+note: "распределительная голова + weighted MSE на декодированный прогноз (вес 1)"
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-distmse
+train:
+  dist: true
+  dist_mse: 1.0

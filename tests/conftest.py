@@ -21,6 +21,7 @@ SMALL = {
     'milstm': dict(arch='milstm', hidden=8, layers=2),
     'lstm-side': dict(arch='lstm', hidden=8, layers=2, side_mlp=6),
     'lstm-heads': dict(arch='lstm', hidden=8, layers=1, head_hidden=4, heads=3),
+    'lstm-dist': dict(arch='lstm', hidden=8, layers=2, dist_bins=5),
     'lstm-a7': dict(arch='lstm', hidden=8, layers=1, a7_embed=3, a7_count=5),
     'res-lstm': dict(arch='res-lstm', hidden=8, layers=2, d_model=6, ffn=8),
     'res-gru': dict(arch='res-gru', hidden=8, layers=1, d_model=6, ffn=8),
@@ -38,6 +39,8 @@ def make_model(name):
         k = model.embed_stat_rows
         lo = torch.linspace(-1, 1, k).view(k, 1).repeat(1, 112)
         model.set_embedding_stats(lo=lo, inv=torch.full((k, 112), 2.0))
+    if hasattr(model.reg_head, 'set_values'):
+        model.reg_head.set_values(torch.tensor([-2.0, -0.5, 0.0, 0.7, 2.0]))
     if getattr(model, 'side', None) is not None:
         model.set_side_stats(torch.linspace(-1, 1, 112), torch.full((112,), 2.0))
     if getattr(model, 'a7_linear', None) is not None:

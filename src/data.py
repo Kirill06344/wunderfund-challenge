@@ -120,6 +120,19 @@ def embedding_stats(features, kind: str, bins: int, stride: int, limit: int = 40
     return edges[:-1].astype(np.float32), (1.0 / width).astype(np.float32), len(rows)
 
 
+def target_vocabulary(targets) -> np.ndarray:
+    """Все значения клипованного таргета после warm-up — словарь для `DistHead`.
+
+    Таргеты дискретны: целое число × единица инструмента (0.1254, 0.2413, 0.4685, 0.6569),
+    после клипа ±2 — 63 значения на train. По посл., чтобы не поднимать весь массив разом.
+    """
+    values = set()
+    for i in range(len(targets)):
+        y = np.clip(np.asarray(targets[i, WARMUP:], dtype=np.float32), -METRIC_CLIP, METRIC_CLIP)
+        values.update(np.unique(y).tolist())
+    return np.array(sorted(values), dtype=np.float32)
+
+
 def a7_vocabulary(features, stride: int, limit: int = 400) -> np.ndarray:
     step = max(1, len(features) // limit) if limit else 1
     values = np.concatenate([np.asarray(features[i, ::stride, A7_INDEX], dtype=np.float32)

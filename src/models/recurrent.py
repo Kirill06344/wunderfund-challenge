@@ -94,7 +94,8 @@ class RecurrentStack(StackBase):
     def __init__(self, cell: str = 'gru', hidden: int = 128, layers: int = 2,
                  standardize: bool = False, ema_scales: tuple = (),
                  head_hidden: int = 0, dropout: float = 0.0, num_embed: str = '',
-                 a7_embed: int = 0, a7_count: int = 0, side_mlp: int = 0, heads: int = 1):
+                 a7_embed: int = 0, a7_count: int = 0, side_mlp: int = 0, heads: int = 1,
+                 dist_bins: int = 0):
         if cell not in CELLS:
             raise ValueError(f'неизвестная ячейка {cell!r}, есть {sorted(CELLS)}')
         super().__init__(standardize=standardize, ema_scales=ema_scales,
@@ -114,7 +115,7 @@ class RecurrentStack(StackBase):
         # fcN перед RNN и FFN residual-блока после неё). Создаётся после ячеек:
         # их веса при том же сиде те же, что у контроля; голова шире на side_mlp.
         self.side_mlp = side_mlp
-        self.reg_head = self.make_head(hidden + side_mlp, head_hidden, heads)
+        self.reg_head = self.make_head(hidden + side_mlp, head_hidden, heads, dist_bins)
         self.side = None
         if side_mlp:
             self.side = nn.Sequential(nn.Linear(N_FEATURES, side_mlp), nn.SiLU(),

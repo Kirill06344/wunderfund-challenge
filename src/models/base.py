@@ -82,6 +82,40 @@ class MultiHead(nn.Module):
         return each.mean(0)
 
 
+class DistHead(nn.Module):
+    """Распределение по дискретным значениям таргета вместо точечного прогноза.
+
+    Таргеты — целое число × единица инструмента (4 инструмента, 63 значения после клипа ±2),
+    поэтому голова выдаёт по таргету V логитов над словарём значений `values` (буфер, его
+    ставит трейнер по train). Учится кросс-энтропией на всех строках — и на строках с y = 0,
+    которые в weighted MSE не дают градиента вовсе. Точечный прогноз — оптимум взвешенного
+    Пирсона с весами |y|: E[|y|·y | x] / E[|y| | x] = Σπ·|v|·v / Σπ·|v|. Выход (…, 2), как у
+    обычной головы, — экспорт, скореры и `solution.py` его не отличают.
+    """
+
+    def __init__(self, hidden: int, bins: int):
+        super().__init__()
+        self.heads = nn.ModuleList(nn.Linear(hidden, bins) for _ in range(N_TARGETS))
+        self.register_buffer('values', torch.zeros(bins))
+        self.last_logits = None
+
+    def set_values(self, values) -> None:
+        with torch.no_grad():
+            self.values.copy_(torch.as_tensor(values, dtype=torch.float32))
+
+    def forward(self, out):
+        logits = [head(out) for head in self.heads]
+        if self.training:
+            self.last_logits = logits
+        weight = self.values.abs().unsqueeze(-1)            # (V, 1): |v|
+        moment = (self.values.abs() * self.values).unsqueeze(-1)   # (V, 1): |v|·v
+        preds = []
+        for logit in logits:
+            prob = torch.softmax(logit, -1)
+            preds.append(torch.matmul(prob, moment) / (torch.matmul(prob, weight) + 1e-6))
+        return torch.cat(preds, -1)
+
+
 class StackBase(nn.Module):
     """Входной конвейер плюс контракт состояний. Сама сеть — в наследнике."""
 
@@ -289,7 +323,7 @@ class StackBase(nn.Module):
     # ── голова ──────────────────────────────────────────────────────────────
 
     @staticmethod
-    def make_head(hidden: int, head_hidden: int, heads: int = 1) -> nn.Module:
+    def make_head(hidden: int, head_hidden: int, heads: int = 1, dist_bins: int = 0) -> nn.Module:
         """Общая голова `Linear(hidden, 2)` либо по нелинейной голове на таргет.
 
         ⚠️ Два `Linear(hidden, 1)` вместо одного `Linear(hidden, 2)` — это **та
@@ -300,6 +334,10 @@ class StackBase(nn.Module):
         При `head_hidden == 0` возвращается ровно `nn.Linear(hidden, N_TARGETS)`,
         то есть прежний граф и прежний порядок выборки из RNG.
         """
+        if dist_bins:
+            if heads > 1 or head_hidden:
+                raise ValueError('--dist-bins не совмещается с --heads/--head-hidden')
+            return DistHead(hidden, dist_bins)
         if heads > 1:
             if head_hidden <= 0:
                 raise ValueError('--heads > 1: нужна ширина голов --head-hidden')
