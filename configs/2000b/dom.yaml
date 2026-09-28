@@ -1,0 +1,5 @@
+note: "перевеска по std a6 × перевеска по похожести на период valid (ранг p(valid) → 0.4…2.5, tools/domain_weights.py)"
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-dom
+train:
+  seq_weight_file: dom_2000b.npy

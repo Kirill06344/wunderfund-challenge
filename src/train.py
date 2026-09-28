@@ -180,6 +180,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help='вес вспомогательного лосса относительно основного')
     parser.add_argument('--input-noise', type=float, default=0.0,
                         help='шум на входе при обучении, в долях std каждой колонки')
+    parser.add_argument('--seq-weight-file', default='',
+                        help='множитель веса посл. из src/seqweights/<файл> (npy по всем посл. '
+                             'features.npy в порядке файла), см. tools/domain_weights.py')
     parser.add_argument('--level-shift', type=float, default=0.0,
                         help='случайный сдвиг уровня каждой колонки, постоянный внутри посл., '
                              'в долях std колонки: против запоминания точных уровней периода train')
@@ -345,6 +348,16 @@ def main(argv=None):
               f'геом. {np.exp(np.log(seq_weight).mean()):.3f}), '
               f'{time.perf_counter() - started_weights:.0f} с', flush=True)
 
+    if args.seq_weight_file:
+        path = Path(__file__).resolve().parent / 'seqweights' / args.seq_weight_file
+        factor = np.load(path).astype(np.float64)
+        if len(factor) != len(features):
+            raise SystemExit(f'{path.name}: {len(factor)} весов на {len(features)} посл. данных')
+        factor = factor[holdout:]
+        base = seq_weight if seq_weight is not None else np.ones(len(train_x))
+        seq_weight = base.astype(np.float64) * factor
+        print(f'--seq-weight-file {path.name}: множитель {factor.min():.2f}…{factor.max():.2f}, '
+              f'итоговый вес {seq_weight.min():.2f}…{seq_weight.max():.2f}', flush=True)
     if args.seq_weight_energy:
         base = seq_weight if seq_weight is not None else np.ones(len(train_x))
         energy = sequence_energy(train_y)

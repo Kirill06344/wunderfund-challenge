@@ -1,0 +1,6 @@
+note: "только перевеска по похожести на период valid, без std a6"
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-domonly
+train:
+  seq_weight: false
+  seq_weight_file: dom_2000b.npy

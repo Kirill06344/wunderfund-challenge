@@ -15,12 +15,18 @@ import hashlib
 from pathlib import Path
 
 
+def package_files(folder: Path) -> list[Path]:
+    """Что едет в пакете: все `.py` и данные к коду — веса посл. `seqweights/*.npy`."""
+    folder = Path(folder)
+    files = [p for p in folder.rglob('*.py') if '__pycache__' not in p.parts]
+    files += list((folder / 'seqweights').glob('*.npy'))
+    return sorted(files)
+
+
 def package_hash(folder: Path) -> str:
-    """Хэш по всем `.py` пакета: путь относительно корня плюс содержимое."""
+    """Хэш по всем файлам пакета: путь относительно корня плюс содержимое."""
     digest = hashlib.sha256()
-    for path in sorted(Path(folder).rglob('*.py')):
-        if '__pycache__' in path.parts:
-            continue
+    for path in package_files(folder):
         digest.update(str(path.relative_to(folder)).encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()[:16]

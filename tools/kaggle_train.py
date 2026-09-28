@@ -44,7 +44,7 @@ sys.path.insert(0, str(ROOT))
 KAGGLE = str(ROOT / '.venv' / 'bin' / 'kaggle')
 PACKAGE = ROOT / 'src'
 
-from src.codehash import package_hash  # noqa: E402
+from src.codehash import package_files, package_hash  # noqa: E402
 
 
 class Tee:
@@ -137,9 +137,8 @@ def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> 
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
     with zipfile.ZipFile(staging / 'src.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(PACKAGE.rglob('*.py')):
-            if '__pycache__' not in path.parts:
-                archive.write(path, Path('src') / path.relative_to(PACKAGE))
+        for path in package_files(PACKAGE):
+            archive.write(path, Path('src') / path.relative_to(PACKAGE))
     (staging / 'dataset-metadata.json').write_text(json.dumps({
         'title': code_slug.replace('-', ' '), 'id': dataset,
         'licenses': [{'name': 'other'}],
