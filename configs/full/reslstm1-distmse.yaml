@@ -1,0 +1,6 @@
+note: "residual 1 блок (LSTM-96) + распределительная голова + wMSE, полный train (2000b: +0.0022 скор., +0.0069 required, +0.0082 вне маски)"
+extends: reslstm1.yaml
+slug: wnn-reslstm1-distmse-full
+train:
+  dist: true
+  dist_mse: 1.0
