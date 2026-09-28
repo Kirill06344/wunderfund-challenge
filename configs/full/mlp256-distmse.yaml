@@ -1,0 +1,6 @@
+note: "MLP-256 + распределительная голова + wMSE, полный train (2000b: одна +0.0074, в тройке R+dL+M +0.0013)"
+extends: mlp256.yaml
+slug: wnn-mlp256-distmse-full
+train:
+  dist: true
+  dist_mse: 1.0
