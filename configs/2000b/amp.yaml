@@ -1,0 +1,5 @@
+note: "контроль в смешанной точности fp16 — паритет качества и выигрыш по времени обучения"
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-amp
+train:
+  amp: true

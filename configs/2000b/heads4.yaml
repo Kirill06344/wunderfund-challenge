@@ -1,0 +1,6 @@
+note: "4 нелинейные головы 96→32→2 (SiLU), каждая на свой MSE, выход — среднее"
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-heads4
+train:
+  head_hidden: 32
+  heads: 4

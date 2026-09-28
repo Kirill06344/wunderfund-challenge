@@ -58,6 +58,30 @@ class SplitHead(nn.Module):
         return torch.cat([head(out) for head in self.heads], -1)
 
 
+class MultiHead(nn.Module):
+    """K нелинейных голов на общем стволе, выход — их среднее.
+
+    Каждая голова учится на свой лосс (трейнер берёт `last_heads` в обучении и
+    усредняет MSE по головам), поэтому это ансамбль считывателей, а не одна
+    широкая голова: усреднение K независимо обученных голов снижает разброс.
+    В графе — среднее K выходов.
+    """
+
+    def __init__(self, hidden: int, head_hidden: int, heads: int):
+        super().__init__()
+        self.heads = nn.ModuleList(
+            nn.Sequential(nn.Linear(hidden, head_hidden), nn.SiLU(),
+                          nn.Linear(head_hidden, N_TARGETS))
+            for _ in range(heads))
+        self.last_heads = None
+
+    def forward(self, out):
+        each = torch.stack([head(out) for head in self.heads])
+        if self.training:
+            self.last_heads = each
+        return each.mean(0)
+
+
 class StackBase(nn.Module):
     """Входной конвейер плюс контракт состояний. Сама сеть — в наследнике."""
 
@@ -265,7 +289,7 @@ class StackBase(nn.Module):
     # ── голова ──────────────────────────────────────────────────────────────
 
     @staticmethod
-    def make_head(hidden: int, head_hidden: int) -> nn.Module:
+    def make_head(hidden: int, head_hidden: int, heads: int = 1) -> nn.Module:
         """Общая голова `Linear(hidden, 2)` либо по нелинейной голове на таргет.
 
         ⚠️ Два `Linear(hidden, 1)` вместо одного `Linear(hidden, 2)` — это **та
@@ -276,6 +300,10 @@ class StackBase(nn.Module):
         При `head_hidden == 0` возвращается ровно `nn.Linear(hidden, N_TARGETS)`,
         то есть прежний граф и прежний порядок выборки из RNG.
         """
+        if heads > 1:
+            if head_hidden <= 0:
+                raise ValueError('--heads > 1: нужна ширина голов --head-hidden')
+            return MultiHead(hidden, head_hidden, heads)
         if head_hidden <= 0:
             return nn.Linear(hidden, N_TARGETS)
         return SplitHead(hidden, head_hidden)

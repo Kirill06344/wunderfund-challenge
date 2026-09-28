@@ -1,0 +1,5 @@
+note: "ступенчатый lr без разгона: 2e-3 эп. 1–6, 2e-4 эп. 7–9, 4e-5 эп. 10–12 (вместо OneCycle)"
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-steplr
+train:
+  scheduler: step

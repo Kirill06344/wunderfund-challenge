@@ -194,11 +194,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--ffn', type=int, default=256, help='res-*: ширина FFN до GLU')
     parser.add_argument('--beta1', type=float, default=0.9)
     parser.add_argument('--beta2', type=float, default=0.999)
-    parser.add_argument('--scheduler', choices=('onecycle', 'constant'), default='onecycle')
+    parser.add_argument('--scheduler', choices=('onecycle', 'constant', 'step'), default='onecycle',
+                        help='step: lr до половины эпох, ×0.1 до 3/4, ×0.02 до конца, без разгона')
     parser.add_argument('--num-embed', default='',
                         help='нелинейный эмбеддинг входа к сырым 112: pleK (кусочно-линейный '
                              'по K квантильным бинам train), reluK, plpK (центрированный ple '
                              '+ проекция K → 4 на колонку, ReLU) или fcN (SiLU(Linear(112 → N))')
+    parser.add_argument('--heads', type=int, default=1,
+                        help='K нелинейных голов ширины --head-hidden, выход — среднее; '
+                             'каждая учится на свой MSE (только gru/lstm/milstm)')
+    parser.add_argument('--amp', action='store_true',
+                        help='смешанная точность fp16 в обучении (autocast + GradScaler); '
+                             'отложка и экспорт — fp32')
     parser.add_argument('--side-mlp', type=int, default=0,
                         help='параллельная MLP-ветка по текущему шагу: голова видит '
                              '[h_t, MLP(x̂_t)], ширина N (только gru/lstm/milstm)')
@@ -372,6 +379,10 @@ def main(argv=None):
         extra['num_embed'] = args.num_embed
     if args.side_mlp:
         extra['side_mlp'] = args.side_mlp
+    if args.heads > 1:
+        extra['heads'] = args.heads
+        if args.loss != 'wmse':
+            raise SystemExit('--heads собран только для --loss wmse')
     model = build(args.arch, hidden=args.hidden, layers=args.layers,
                   standardize=args.standardize, ema_scales=ema_scales,
                   head_hidden=args.head_hidden, dropout=args.dropout, **extra).to(device)
@@ -468,8 +479,16 @@ def main(argv=None):
         scheduler = torch.optim.lr_scheduler.OneCycleLR(
             optimizer, max_lr=args.lr, pct_start=0.15,
             total_steps=max(1, args.epochs * batches_per_epoch * chunks_per_batch))
+    elif args.scheduler == 'step':
+        # Ступени по доле пройденного обучения: 1 → 0.1 → 0.02 (для 12 эпох: 1–6, 7–9, 10–12).
+        total = max(1, args.epochs * batches_per_epoch * chunks_per_batch)
+        scheduler = torch.optim.lr_scheduler.LambdaLR(
+            optimizer, lambda step: 1.0 if step < 0.5 * total else (0.1 if step < 0.75 * total else 0.02))
     else:  # постоянный lr: без отжига последняя эпоха не «садится», смотреть и лучшую
         scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: 1.0)
+    if args.amp and device.type != 'cuda':
+        raise SystemExit('--amp только на GPU')
+    scaler = torch.amp.GradScaler('cuda', enabled=args.amp)
     print(f'архитектура: {args.arch}, ширина {args.hidden}, слоёв {args.layers}, '
           f'состояний в графе {len(model.state_names())} '
           f'({", ".join(model.state_names())})', flush=True)
@@ -542,32 +561,38 @@ def main(argv=None):
                     weight[:, :WARMUP - at] = 0.0
                 if batch_weight is not None:
                     weight = weight * batch_weight
-                prediction, *hiddens = model(piece, *hiddens)
-                if args.loss == 'corr':
-                    loss = weighted_corr_loss(prediction, label, weight,
-                                              args.scale_cap, args.scale_penalty)
-                else:
-                    loss = weighted_mse(prediction, label, weight)
-                if gcorr is not None:
-                    loss = loss + args.gcorr_weight * gcorr(prediction, label, weight)
-                if horizons:
-                    aux_label = torch.clamp(y_aux[:, at:at + args.chunk].to(device),
-                                            -METRIC_CLIP, METRIC_CLIP)
-                    aux_weight = aux_label.abs()
-                    if at < WARMUP:
-                        aux_weight[:, :WARMUP - at] = 0.0
-                    if batch_weight is not None:
-                        aux_weight = aux_weight * batch_weight
-                    loss = loss + args.aux_weight * weighted_mse(
-                        model.last_aux, aux_label, aux_weight)
-                if feature_horizons:
-                    loss = loss + args.aux_weight * future_delta_loss(
-                        model.last_aux, x, at, args.chunk, feature_horizons,
-                        delta_scale, batch_weight, device)
+                with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=args.amp):
+                    prediction, *hiddens = model(piece, *hiddens)
+                    if args.loss == 'corr':
+                        loss = weighted_corr_loss(prediction, label, weight,
+                                                  args.scale_cap, args.scale_penalty)
+                    else:
+                        loss = weighted_mse(prediction, label, weight)
+                        if args.heads > 1:  # каждая голова — на свой лосс, не на среднее
+                            loss = torch.stack([weighted_mse(p, label, weight)
+                                                for p in model.reg_head.last_heads]).mean()
+                    if gcorr is not None:
+                        loss = loss + args.gcorr_weight * gcorr(prediction, label, weight)
+                    if horizons:
+                        aux_label = torch.clamp(y_aux[:, at:at + args.chunk].to(device),
+                                                -METRIC_CLIP, METRIC_CLIP)
+                        aux_weight = aux_label.abs()
+                        if at < WARMUP:
+                            aux_weight[:, :WARMUP - at] = 0.0
+                        if batch_weight is not None:
+                            aux_weight = aux_weight * batch_weight
+                        loss = loss + args.aux_weight * weighted_mse(
+                            model.last_aux, aux_label, aux_weight)
+                    if feature_horizons:
+                        loss = loss + args.aux_weight * future_delta_loss(
+                            model.last_aux, x, at, args.chunk, feature_horizons,
+                            delta_scale, batch_weight, device)
                 optimizer.zero_grad(set_to_none=True)
-                loss.backward()
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                optimizer.step()
+                scaler.step(optimizer)
+                scaler.update()
                 scheduler.step()
                 hiddens = [h.detach() for h in hiddens]
                 if ema is not None:
