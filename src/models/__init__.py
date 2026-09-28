@@ -29,12 +29,13 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
                               head_hidden=head_hidden, dropout=dropout,
                               num_embed=num_embed, a7_embed=a7_embed, a7_count=a7_count,
                               side_mlp=side_mlp, heads=heads, dist_bins=dist_bins)
-    if side_mlp or heads > 1 or (dist_bins and not arch.startswith('res-')):
-        raise ValueError(f'{arch}: --side-mlp и --heads есть только у gru/lstm/milstm, --dist — ещё у res-*')
+    if side_mlp or heads > 1 or (dist_bins and not arch.startswith('res-') and arch != 'mlp'):
+        raise ValueError(f'{arch}: --side-mlp и --heads есть только у gru/lstm/milstm, --dist — ещё у res-* и mlp')
     if arch == 'mlp':
         if standardize or head_hidden or num_embed or a7_embed or extra:
             raise ValueError('mlp: только --hidden, --layers, --ema-scales, --dropout')
-        return MLPStack(hidden=hidden, layers=layers, ema_scales=ema_scales, dropout=dropout)
+        return MLPStack(hidden=hidden, layers=layers, ema_scales=ema_scales, dropout=dropout,
+                        dist_bins=dist_bins)
     if arch in ('res-lstm', 'res-gru'):
         if ema_scales or head_hidden or dropout or standardize:
             # standardize свернуть некуда: у res нет общего с RNN first_linear, и

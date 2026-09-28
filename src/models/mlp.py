@@ -16,12 +16,12 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-from .base import N_TARGETS, StackBase
+from .base import N_TARGETS, DistHead, StackBase
 
 
 class MLPStack(StackBase):
     def __init__(self, hidden: int = 512, layers: int = 2, ema_scales: tuple = (),
-                 dropout: float = 0.0):
+                 dropout: float = 0.0, dist_bins: int = 0):
         if not ema_scales:
             raise ValueError('mlp без памяти бессмысленен: задайте --ema-scales')
         super().__init__(standardize=False, ema_scales=ema_scales)
@@ -33,7 +33,8 @@ class MLPStack(StackBase):
             if dropout > 0:
                 body.append(nn.Dropout(dropout))
         self.body = nn.Sequential(*body)
-        self.reg_head = nn.Linear(widths[-1], N_TARGETS)
+        # Распределительная голова (--dist) — та же, что у RecurrentStack; иначе прежний Linear.
+        self.reg_head = DistHead(widths[-1], dist_bins) if dist_bins else nn.Linear(widths[-1], N_TARGETS)
         self.register_buffer('in_shift', torch.zeros(self.input_width))
         self.register_buffer('in_scale', torch.ones(self.input_width))
 

@@ -29,6 +29,7 @@ SMALL = {
     'ssm': dict(arch='ssm', hidden=8, layers=1, state_dim=8, memory_out=4),
     'tcn': dict(arch='tcn', hidden=8, layers=2, kernel=2),
     'mlp': dict(arch='mlp', hidden=16, layers=2, ema_scales=(4.0, 16.0)),
+    'mlp-dist': dict(arch='mlp', hidden=16, layers=2, ema_scales=(4.0, 16.0), dist_bins=5),
 }
 
 
