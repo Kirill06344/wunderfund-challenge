@@ -1,0 +1,9 @@
+note: "residual 1 блок, LSTM-96 внутри, полный train — замена LSTM-96 в ансамбле без потери такта (2000b: +0.0009 скор., +0.0027 required)"
+extends: ../base/res-lstm.yaml
+slug: wnn-reslstm1-full
+kaggle:
+  data_slug: wnn-subset-10607b
+  timeout_minutes: 600
+train:
+  layers: 1
+  holdout: 200

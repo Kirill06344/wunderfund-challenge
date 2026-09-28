@@ -1,0 +1,8 @@
+note: "LSTM-96 с распределительной головой + wMSE, полный train (2000b, 2 сида: скор. 0, required +0.003, вне маски +0.004)"
+extends: lstm96-seqw.yaml
+slug: wnn-lstm96-distmse-full
+kaggle:
+  timeout_minutes: 600
+train:
+  dist: true
+  dist_mse: 1.0
