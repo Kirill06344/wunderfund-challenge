@@ -13,7 +13,7 @@ from src.models import N_TARGETS
 
 
 def noise_rng_needed(args) -> bool:
-    return args.input_noise > 0
+    return args.input_noise > 0 or getattr(args, 'level_shift', 0) > 0
 
 
 def train_windows(model, optimizer, scheduler, train_x, train_y, seq_weight, rng,

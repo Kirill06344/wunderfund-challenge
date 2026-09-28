@@ -180,6 +180,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help='вес вспомогательного лосса относительно основного')
     parser.add_argument('--input-noise', type=float, default=0.0,
                         help='шум на входе при обучении, в долях std каждой колонки')
+    parser.add_argument('--level-shift', type=float, default=0.0,
+                        help='случайный сдвиг уровня каждой колонки, постоянный внутри посл., '
+                             'в долях std колонки: против запоминания точных уровней периода train')
     parser.add_argument('--seq-weight', action='store_true',
                         help='домножать вес строки на вес последовательности '
                              f'(ранг std a6 -> {SEQ_WEIGHT_LOW}...{SEQ_WEIGHT_HIGH})')
@@ -445,6 +448,14 @@ def main(argv=None):
         print(f'шум на входе: {args.input_noise} std колонки, сигма '
               f'{float(noise_sigma.min()):.4f}…{float(noise_sigma.max()):.4f} '
               f'по {rows} строкам', flush=True)
+    level_sigma = None
+    if args.level_shift > 0:
+        mean, scale, rows = feature_statistics(train_x, args.stats_stride)
+        level_sigma = torch.from_numpy(
+            (args.level_shift / scale).astype(np.float32)).to(device)
+        print(f'сдвиг уровней: {args.level_shift} std колонки на посл., сигма '
+              f'{float(level_sigma.min()):.4f}…{float(level_sigma.max()):.4f} '
+              f'по {rows} строкам', flush=True)
     stats = None
     if args.standardize:
         started_stats = time.perf_counter()
@@ -499,6 +510,8 @@ def main(argv=None):
     # иначе прогон с шумом отличается от контроля ещё и порядком батчей.
     noise_rng = (torch.Generator(device=device).manual_seed(args.seed)
                  if args.input_noise > 0 else None)
+    level_rng = (torch.Generator(device=device).manual_seed(args.seed + 7919)
+                 if args.level_shift > 0 else None)
     history = []
     # Сохраняем и лучшую по отложке эпоху, и последнюю: OneCycle отжигает lr к
     # нулю, поэтому последняя обычно и есть лучшая, но отложка всего из 20
@@ -538,8 +551,14 @@ def main(argv=None):
                 batch_weight = torch.from_numpy(
                     seq_weight[index].astype(np.float32)).to(device).view(-1, 1, 1)
             hiddens = model.zero_state(x.shape[0], device)
+            level = None
+            if level_rng is not None:  # один сдвиг на посл. — на все её чанки
+                level = level_sigma * torch.randn((x.shape[0], 1, x.shape[2]), generator=level_rng,
+                                                  device=device, dtype=torch.float32)
             for at in range(0, x.shape[1], args.chunk):
                 piece = x[:, at:at + args.chunk].to(device)
+                if level is not None:
+                    piece = piece + level
                 if noise_rng is not None:
                     piece = piece + noise_sigma * torch.randn(
                         piece.shape, generator=noise_rng, device=device, dtype=piece.dtype)

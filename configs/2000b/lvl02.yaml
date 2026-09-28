@@ -1,0 +1,5 @@
+note: "сдвиг уровня каждой колонки на посл., 0.2 std (≈ 90-й перцентиль сдвига train→valid)"
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-lvl02
+train:
+  level_shift: 0.2

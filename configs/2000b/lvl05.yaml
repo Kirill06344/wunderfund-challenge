@@ -1,0 +1,5 @@
+note: "сдвиг уровня каждой колонки на посл., 0.5 std"
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-lvl05
+train:
+  level_shift: 0.5
