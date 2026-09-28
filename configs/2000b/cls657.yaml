@@ -1,0 +1,5 @@
+note: "специалист: та же LSTM-96, но веса посл. только у класса u=0.6569 (крупный тик), остальные 0"
+extends: ctl.yaml
+slug: wnn-lstm-2000-h96-cls657
+train:
+  seq_weight_file: cls657_2000b.npy

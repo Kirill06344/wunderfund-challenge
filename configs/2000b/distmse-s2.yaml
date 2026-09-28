@@ -1,0 +1,5 @@
+note: "распределительная голова + wMSE, сид 2 (контроль сид 2: 0.67133 / 0.49081 / 0.45705)"
+extends: distmse.yaml
+slug: wnn-lstm-2000-h96-distmse-s2
+train:
+  seed: 2
