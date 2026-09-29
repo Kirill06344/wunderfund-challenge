@@ -38,17 +38,18 @@ def main():
     ap.add_argument('members', nargs='+')
     ap.add_argument('--weights', default='', help='веса смешивания через запятую, сумма 1')
     ap.add_argument('--out', required=True)
+    ap.add_argument('--int8', action='store_true', help='веса матриц в int8 с масштабом на выход')
     a = ap.parse_args()
     blend = [float(w) for w in a.weights.split(',')] if a.weights else [1 / len(a.members)] * len(a.members)
     if len(blend) != len(a.members) or abs(sum(blend) - 1) > 1e-6:
         raise SystemExit(f'--weights: {len(a.members)} весов с суммой 1, дано {blend}')
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    plan, weights, blend_arr = export([load_member(m) for m in a.members], blend)
+    plan, weights, blend_arr = export([load_member(m) for m in a.members], blend, quant=a.int8)
     np.savez(out / 'cstep.npz', plan=plan, weights=weights, blend=blend_arr)
     shutil.copy(ROOT / 'submission' / 'cstep.c', out / 'cstep.c')
     shutil.copy(ROOT / 'submission' / 'solution_c.py', out / 'solution.py')
-    (out / 'members.json').write_text(json.dumps({'members': a.members, 'weights': blend}, indent=1))
+    (out / 'members.json').write_text(json.dumps({'members': a.members, 'weights': blend, 'int8': a.int8}, indent=1))
     print(f'{out}: {len(a.members)} участн., весов {weights.size} ({weights.nbytes / 2**20:.2f} МБ)')
 
 

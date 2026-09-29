@@ -102,3 +102,20 @@ def test_solution_contract_with_c_engine(tmp_path):
     assert all(np.array_equal(a, b) for a, b in zip(first[99:], second[99:]))   # сброс на новой посл.
     with pytest.raises(ValueError):
         model.predict(Point(8, 121, rows[0]))
+
+
+def test_c_step_int8_weights_close_to_torch(tmp_path):
+    """int8-веса с масштабом на выход: не бит в бит, но близко — ошибка только округления весов."""
+    solution = load_solution()
+    models = members()
+    blend = [1 / len(models)] * len(models)
+    plan, weights, blend_arr = export(models, blend, quant=True)
+    np.savez(tmp_path / 'cstep.npz', plan=plan, weights=weights, blend=blend_arr)
+    shutil.copy(ROOT / 'submission' / 'cstep.c', tmp_path / 'cstep.c')
+    engine = solution.CEnsemble(tmp_path)
+    features = np.random.default_rng(2).standard_normal((1, 300, 112)).astype(np.float32)
+    expected = sum(w * torch_sequence(m, torch.from_numpy(features)) for w, m in zip(blend, models))
+    engine.reset()
+    got = np.stack([engine.step(row).copy() for row in features[0]])
+    assert np.abs(got - expected).max() < 0.02
+    assert np.corrcoef(got.ravel(), expected.ravel())[0, 1] > 0.999

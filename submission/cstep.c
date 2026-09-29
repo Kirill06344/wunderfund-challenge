@@ -87,21 +87,95 @@ static void gemv(const float *W, const float *b, const float *x, float *y, int o
         st(y + o0, a0); st(y + o0 + 8, a1); st(y + o0 + 16, a2); st(y + o0 + 24, a3);
         st(y + o0 + 32, a4); st(y + o0 + 40, a5); st(y + o0 + 48, a6); st(y + o0 + 56, a7);
     }
-    const int rest = out - o0;                   /* хвост: блок шириной rest, вход за входом */
+    const int rest = out - o0;                   /* хвост: блок шириной rest, по 8 векторно */
     if (rest) {
         const float *w = W + (long)o0 * in;
-        float acc[BLK];
-        for (int k = 0; k < rest; k++) acc[k] = b ? b[o0 + k] : 0.f;
+        const int nv = rest / 8, r0 = nv * 8;
+        v8 acc[BLK / 8];
+        float tail[8];
+        for (int j = 0; j < nv; j++) acc[j] = b ? ld(b + o0 + 8 * j) : bc(0.f);
+        for (int k = r0; k < rest; k++) tail[k - r0] = b ? b[o0 + k] : 0.f;
         for (int i = 0; i < in; i++, w += rest) {
             const float xi = x[i];
-            for (int k = 0; k < rest; k++) acc[k] += w[k] * xi;
+            v8 xv = bc(xi);
+            for (int j = 0; j < nv; j++) acc[j] += ld(w + 8 * j) * xv;
+            for (int k = r0; k < rest; k++) tail[k - r0] += w[k] * xi;
         }
-        memcpy(y + o0, acc, sizeof(float) * rest);
+        for (int j = 0; j < nv; j++) st(y + o0 + 8 * j, acc[j]);
+        for (int k = r0; k < rest; k++) y[o0 + k] = tail[k - r0];
     }
 }
 
+/* 8 × int8 → 8 × float. Под AVX2 — vpmovsxbd + vcvtdq2ps; прямое convertvector(char → float)
+   gcc разворачивает в поштучные vcvtsi2ss (в 10 раз медленнее, проверено). */
+#ifdef __AVX2__
+#include <immintrin.h>
+static inline v8 ldq(const signed char *p) {
+    return (v8)_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64((const __m128i *)p)));
+}
+#else
+typedef signed char v8c __attribute__((vector_size(8)));
+static inline v8 ldq(const signed char *p) {
+    v8c c; memcpy(&c, p, sizeof c);
+    return __builtin_convertvector(__builtin_convertvector(c, v8i), v8);
+}
+#endif
+
+/* y = scale ⊙ (Q x) + b: веса int8 с масштабом на выход, упакованы так же, по BLK выходов. */
+static void gemv_q8(const signed char *Q, const float *scale, const float *b, const float *x, float *y,
+                    int out, int in) {
+    int o0 = 0;
+    for (; o0 + BLK <= out; o0 += BLK) {
+        const signed char *w = Q + (long)o0 * in;
+        v8 a0 = bc(0.f), a1 = bc(0.f), a2 = bc(0.f), a3 = bc(0.f), a4 = bc(0.f), a5 = bc(0.f), a6 = bc(0.f), a7 = bc(0.f);
+        for (int i = 0; i < in; i++, w += BLK) {
+            v8 xi = bc(x[i]);
+            a0 += ldq(w) * xi; a1 += ldq(w + 8) * xi; a2 += ldq(w + 16) * xi; a3 += ldq(w + 24) * xi;
+            a4 += ldq(w + 32) * xi; a5 += ldq(w + 40) * xi; a6 += ldq(w + 48) * xi; a7 += ldq(w + 56) * xi;
+        }
+        const float *sc = scale + o0, *bb = b + o0;
+        float *yy = y + o0;
+        st(yy, a0 * ld(sc) + ld(bb)); st(yy + 8, a1 * ld(sc + 8) + ld(bb + 8));
+        st(yy + 16, a2 * ld(sc + 16) + ld(bb + 16)); st(yy + 24, a3 * ld(sc + 24) + ld(bb + 24));
+        st(yy + 32, a4 * ld(sc + 32) + ld(bb + 32)); st(yy + 40, a5 * ld(sc + 40) + ld(bb + 40));
+        st(yy + 48, a6 * ld(sc + 48) + ld(bb + 48)); st(yy + 56, a7 * ld(sc + 56) + ld(bb + 56));
+    }
+    const int rest = out - o0;                   /* хвост: по 8 векторно, остаток поштучно */
+    if (rest) {
+        const signed char *w = Q + (long)o0 * in;
+        const int nv = rest / 8, r0 = nv * 8;
+        v8 acc[BLK / 8];
+        float tail[8] = {0.f};
+        for (int j = 0; j < nv; j++) acc[j] = bc(0.f);
+        for (int i = 0; i < in; i++, w += rest) {
+            const float xi = x[i];
+            v8 xv = bc(xi);
+            for (int j = 0; j < nv; j++) acc[j] += ldq(w + 8 * j) * xv;
+            for (int k = r0; k < rest; k++) tail[k - r0] += (float)w[k] * xi;
+        }
+        for (int j = 0; j < nv; j++) st(y + o0 + 8 * j, acc[j] * ld(scale + o0 + 8 * j) + ld(b + o0 + 8 * j));
+        for (int k = r0; k < rest; k++) y[o0 + k] = tail[k - r0] * scale[o0 + k] + b[o0 + k];
+    }
+}
+
+/* Режим весов текущего участника: 0 — fp32, 1 — int8 с масштабом на выход. */
+static int QMODE;
+
+/* Линейный слой из потока весов p: fp32 — [W упак. (out·in), b (out)]; int8 — [Q упак., добитый до
+   кратного 4 байт, (out·in + 3)/4 float-слотов; scale (out); b (out)]. Возвращает p за слоем. */
+static const float *lin(const float *p, const float *x, float *y, int out, int in) {
+    if (!QMODE) {
+        gemv(p, p + (long)out * in, x, y, out, in);
+        return p + (long)out * in + out;
+    }
+    const long slots = ((long)out * in + 3) / 4;
+    const float *scale = p + slots, *b = scale + out;
+    gemv_q8((const signed char *)p, scale, b, x, y, out, in);
+    return b + out;
+}
+
 typedef struct {
-    int type, in, d, h, ffn, v, layers, w1, w2, nscale;
+    int type, in, d, h, ffn, v, layers, w1, w2, nscale, q;
     const float *w;
     float *s;
     float blend;
@@ -118,7 +192,7 @@ static int state_size(const Member *m) {
     return 112 * m->nscale;
 }
 
-/* plan: NM, затем по PLAN целых на участника: type in d h ffn v layers w1 w2 nscale w_off (в float), —. */
+/* plan: NM, затем по PLAN целых на участника: type in d h ffn v layers w1 w2 nscale w_off (в float) q. */
 int cinit(const int *plan, const float *weights, const float *blend, float *state) {
     NM = plan[0];
     if (NM < 1 || NM > MAXM) return -1;
@@ -129,6 +203,7 @@ int cinit(const int *plan, const float *weights, const float *blend, float *stat
         m->type = p[0]; m->in = p[1]; m->d = p[2]; m->h = p[3]; m->ffn = p[4]; m->v = p[5];
         m->layers = p[6]; m->w1 = p[7]; m->w2 = p[8]; m->nscale = p[9];
         m->w = weights + p[10];
+        m->q = p[11];
         m->s = state + off;
         m->blend = blend[i];
         off += state_size(m);
@@ -149,12 +224,12 @@ static void rmsnorm(const float *x, const float *g, float *y, int n) {
     for (int i = 0; i < n; i++) y[i] = x[i] * r * g[i];
 }
 
-/* Голова: 2 × [W (v×d) упак., b (v)], затем values (v). */
+/* Голова: values (v), затем 2 × линейный слой d → v. */
 static void head(const float *p, const float *z, int d, int v, float *out, float *scr) {
-    const float *vals = p + 2 * (v * d + v);
+    const float *vals = p;
+    p += v;
     for (int k = 0; k < 2; k++) {
-        gemv(p, p + v * d, z, scr, v, d);
-        p += v * d + v;
+        p = lin(p, z, scr, v, d);
         float m = scr[0];
         for (int i = 1; i < v; i++) if (scr[i] > m) m = scr[i];
         for (int i = 0; i < v; i++) scr[i] -= m;
@@ -177,8 +252,7 @@ static const float *rnn_layer(int lstm, const float *p, const float *xin, int n,
         float *cs = s + h;
         if (zh != xin) memcpy(zh, xin, sizeof(float) * n);
         memcpy(zh + n, hs, sizeof(float) * h);
-        gemv(p, p + 4 * h * (n + h), zh, g, 4 * h, n + h);
-        p += 4 * h * (n + h) + 4 * h;
+        p = lin(p, zh, g, 4 * h, n + h);
         apply(g, 2 * h, 0);                          /* i, f */
         apply(g + 2 * h, h, 1);                      /* g */
         apply(g + 3 * h, h, 0);                      /* o */
@@ -188,10 +262,8 @@ static const float *rnn_layer(int lstm, const float *p, const float *xin, int n,
         for (int i = 0; i < h; i++) hs[i] = g[3 * h + i] * t[i];
     } else {
         /* GRU: r, z — по сумме; n = tanh(Win x + bin + r ⊙ (Whn h + bhn)). */
-        gemv(p, p + 3 * h * n, xin, g, 3 * h, n);
-        p += 3 * h * n + 3 * h;
-        gemv(p, p + 3 * h * h, hs, t, 3 * h, h);
-        p += 3 * h * h + 3 * h;
+        p = lin(p, xin, g, 3 * h, n);
+        p = lin(p, hs, t, 3 * h, h);
         for (int i = 0; i < 2 * h; i++) g[i] += t[i];
         apply(g, 2 * h, 0);
         for (int i = 0; i < h; i++) g[2 * h + i] += g[i] * t[2 * h + i];
@@ -205,25 +277,21 @@ static void step_res(const Member *m, const float *x, float *out) {
     float xs[SCR / 4], zh[SCR / 2], g[SCR], t[SCR];
     const int d = m->d, h = m->h, lstm = m->type == 1;
     const float *p = m->w;
-    gemv(p, p + d * m->in, x, xs, d, m->in);
-    p += d * m->in + d;
+    p = lin(p, x, xs, d, m->in);
     float *s = m->s;
     for (int l = 0; l < m->layers; l++) {
         rmsnorm(xs, p, zh, d); p += d;
         p = rnn_layer(lstm, p, zh, d, h, s, zh, g, t);
-        gemv(p, p + d * h, s, t, d, h);
-        p += d * h + d;
+        p = lin(p, s, t, d, h);
         s += lstm ? 2 * h : h;
         for (int i = 0; i < d; i++) xs[i] += t[i];
         rmsnorm(xs, p, zh, d); p += d;
         const int half = m->ffn / 2;
-        gemv(p, p + m->ffn * d, zh, g, m->ffn, d);
-        p += m->ffn * d + m->ffn;
+        p = lin(p, zh, g, m->ffn, d);
         memcpy(t, g + half, sizeof(float) * half);
         apply(t, half, 0);
         for (int i = 0; i < half; i++) t[i] = g[i] * g[half + i] * t[i];   /* value · silu(gate) */
-        gemv(p, p + d * half, t, zh, d, half);
-        p += d * half + d;
+        p = lin(p, t, zh, d, half);
         for (int i = 0; i < d; i++) xs[i] += zh[i];
     }
     head(p, xs, d, m->v, out, g);
@@ -260,16 +328,15 @@ static void step_mlp(const Member *m, const float *x, float *out) {
             in[112 * (1 + k) + j] = dev;
         }
     for (int j = 0; j < width; j++) in[j] = (in[j] - shift[j]) * scale[j];
-    gemv(p, p + m->w1 * width, in, a, m->w1, width);
-    p += m->w1 * width + m->w1;
+    p = lin(p, in, a, m->w1, width);
     for (int i = 0; i < m->w1; i++) a[i] = a[i] > 0.f ? a[i] : 0.f;
-    gemv(p, p + m->w2 * m->w1, a, b, m->w2, m->w1);
-    p += m->w2 * m->w1 + m->w2;
+    p = lin(p, a, b, m->w2, m->w1);
     for (int i = 0; i < m->w2; i++) b[i] = b[i] > 0.f ? b[i] : 0.f;
     head(p, b, m->w2, m->v, out, a);
 }
 
 static void run(const Member *m, const float *x, float *out) {
+    QMODE = m->q;
     if (m->type == 3) step_mlp(m, x, out);
     else if (m->type >= 4) step_plain(m, x, out);
     else step_res(m, x, out);
