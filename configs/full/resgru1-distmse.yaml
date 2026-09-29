@@ -1,0 +1,6 @@
+note: "residual 1 блок (GRU-96) + распределительная голова + wMSE, полный train — напарник R вместо dL (2000b: R+rGd+Md +0.0009 скор., +0.0020 вне маски к R+dL+Md)"
+extends: resgru1.yaml
+slug: wnn-resgru1-distmse-full
+train:
+  dist: true
+  dist_mse: 1.0
