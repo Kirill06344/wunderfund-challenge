@@ -74,7 +74,7 @@ def main():
     if not (source / 'solution.py').exists():
         raise SystemExit(f'нет {source}/solution.py')
     payload = sorted(p for p in source.iterdir()
-                     if p.is_file() and p.suffix in {'.py', '.onnx', '.npz', '.json'})
+                     if p.is_file() and p.suffix in {'.py', '.onnx', '.npz', '.json', '.c', '.so'})
 
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
