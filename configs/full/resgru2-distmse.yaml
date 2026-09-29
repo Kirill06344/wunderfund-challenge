@@ -1,0 +1,5 @@
+note: "res-GRU с двумя residual-блоками, полный train: у LSTM два блока дали +0.0014 / +0.0012 / +0.0012 к одному (B2 против R); напарник B2 в ансамбле на C"
+extends: resgru1-distmse.yaml
+slug: wnn-resgru2-distmse-full
+train:
+  layers: 2

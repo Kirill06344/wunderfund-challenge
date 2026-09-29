@@ -1,0 +1,5 @@
+note: "R с тремя residual-блоками на 2000b: два блока на полном train дали +0.0014 к одному, растёт ли дальше"
+extends: res1-distmse.yaml
+slug: wnn-res-2000-b3-l96-distmse
+train:
+  layers: 3
