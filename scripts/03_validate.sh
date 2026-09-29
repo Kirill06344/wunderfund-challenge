@@ -3,6 +3,7 @@
 # и, если она есть, усреднённой по EMA.
 #
 #   scripts/03_validate.sh wnn-gru-2000
+#   SCORE_BATCH=1 scripts/03_validate.sh …   — посл. за вызов (окно внимания 128 при 8 не влезает в 6 ГБ)
 #
 # Обе обязательны: отложка — индикатор, а не критерий, и выбирать между
 # чекпойнтами можно только по полному valid.
@@ -33,7 +34,7 @@ graph() {  # $1 — stem: печатает граф для батчевого с
 score() {  # $1 — stem, $2 — подпись, $3 — лог
     [ -f "$MODEL/$1.onnx" ] || return 0
     echo "считаю $(basename "$(graph "$1")") ($2) → $(basename "$3")"
-    "$PY" "$ROOT/tools/score_batch.py" --onnx "$(graph "$1")" --quiet > "$3"
+    "$PY" "$ROOT/tools/score_batch.py" --onnx "$(graph "$1")" --batch "${SCORE_BATCH:-8}" --quiet > "$3"
 }
 
 score model      'лучшая по отложке' "$BEST_LOG"

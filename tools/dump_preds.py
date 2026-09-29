@@ -35,6 +35,8 @@ def selection(mask, need):
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     limit = int(os.environ.get('SEQS', '0'))
+    # Посл. за вызов графа; окну внимания 128 на 20 000 шагах батч 8 не влезает в 6 ГБ — DUMP_BATCH=1.
+    step = int(os.environ.get('DUMP_BATCH', '8'))
     pf = pq.ParquetFile(ROOT / 'datasets/valid.parquet')
     groups = range(pf.num_row_groups if not limit else limit)
     if not (OUT / 'meta.npz').exists():
@@ -59,8 +61,8 @@ def main():
         graph = graph if graph.exists() else model / f'{stem}.onnx'
         runner = BatchRunner(graph, threads=4)
         preds = []
-        for start in range(groups.start, groups.stop, 8):
-            read = [read_sequence(pf, g) for g in range(start, min(start + 8, groups.stop))]
+        for start in range(groups.start, groups.stop, step):
+            read = [read_sequence(pf, g) for g in range(start, min(start + step, groups.stop))]
             p = runner.run(np.stack([r[1] for r in read]))
             for (_, _, _, mask, need), pr in zip(read, p):
                 preds.append(pr[selection(mask, need)])
