@@ -91,7 +91,7 @@ from src.data import (A6_INDEX, A6_NAME, HIDDEN, METRIC_CLIP, SEQ_WEIGHT_HIGH,
                            resolve_data, resolve_file, resolve_teacher, sequence_energy,
                            sequence_weights, target_vocabulary)
 from src.export import check_ema_scan, export_batch_onnx, export_onnx, export_tcn_batch_onnx
-from src.losses import (I0_WIDTH, GlobalCorr, future_delta_loss, weighted_corr_loss,
+from src.losses import (I0_WIDTH, GlobalCorr, future_delta_loss, ordinal_nll, weighted_corr_loss,
                              weighted_mse)
 from src.loops import evaluate, noise_rng_needed, set_seeds, train_windows
 
@@ -214,6 +214,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--dist', action='store_true',
                         help='распределительная голова: вероятности 63 дискретных значений таргета, '
                              'кросс-энтропия по всем строкам, прогноз Σπ|v|v/Σπ|v| (только gru/lstm/milstm)')
+    parser.add_argument('--dist-loss', choices=('ce', 'ordinal'), default='ce',
+                        help='--dist: кросс-энтропия по корзинам или порядковый лосс (V − 1 порогов «y > v»); '
+                             'голова и инференс те же')
     parser.add_argument('--dist-mse', type=float, default=0.0,
                         help='--dist: добавить weighted MSE на декодированный прогноз с этим весом')
     parser.add_argument('--heads', type=int, default=1,
@@ -643,9 +646,13 @@ def main(argv=None):
                             target_idx = torch.bucketize(label.contiguous(), dist_mids)
                             ce = 0.0
                             for j, logit in enumerate(model.reg_head.last_logits):
-                                per_row = torch.nn.functional.cross_entropy(
-                                    logit.reshape(-1, logit.shape[-1]).float(),
-                                    target_idx[..., j].reshape(-1), reduction='none')
+                                if args.dist_loss == 'ordinal':
+                                    per_row = ordinal_nll(logit.reshape(-1, logit.shape[-1]).float(),
+                                                          target_idx[..., j].reshape(-1))
+                                else:
+                                    per_row = torch.nn.functional.cross_entropy(
+                                        logit.reshape(-1, logit.shape[-1]).float(),
+                                        target_idx[..., j].reshape(-1), reduction='none')
                                 ce = ce + (per_row * rows[..., j].reshape(-1)).sum() / rows[..., j].sum().clamp_min(1e-9)
                             loss = ce / len(model.reg_head.last_logits) + args.dist_mse * loss
                     if gcorr is not None:

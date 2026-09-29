@@ -9,6 +9,23 @@ from src.models import N_TARGETS
 
 
 
+def ordinal_nll(logits, target_idx):
+    """Порядковый лосс распределительной головы: V − 1 бинарных задач «y > v_k» по кумулятивным вероятностям.
+
+    Вероятности — тот же softmax по V упорядоченным значениям, что у DistHead (инференс не меняется),
+    но штраф — сумма бинарных кросс-энтропий по всем порогам: P(y > v_k) = Σ_{j>k} π_j против 1[y > v_k].
+    Промах на соседнюю корзину стоит одного порога, на дальнюю — всех между ними, а кросс-энтропия по
+    классам штрафует их одинаково. Монотонность CDF — по построению (одиночные сигмоиды её не держат).
+    Лог-вероятности — через logcumsumexp, без вычитания вероятностей. logits (…, V), target_idx (…) → (…).
+    """
+    lse = torch.logsumexp(logits, -1, keepdim=True)
+    log_le = torch.logcumsumexp(logits, -1)[..., :-1] - lse                          # log P(y ≤ v_k)
+    log_gt = torch.logcumsumexp(logits.flip(-1), -1).flip(-1)[..., 1:] - lse         # log P(y > v_k)
+    thresholds = torch.arange(logits.shape[-1] - 1, device=logits.device)
+    above = (target_idx.unsqueeze(-1) > thresholds).to(logits.dtype)
+    return -(above * log_gt + (1 - above) * log_le).sum(-1)
+
+
 def weighted_mse(prediction, target, weight):
     total = weight.sum()
     if total <= 0:

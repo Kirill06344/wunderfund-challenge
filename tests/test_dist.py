@@ -41,3 +41,21 @@ def test_export_after_training_step(tmp_path):
         out.sum().backward()
         assert model.reg_head.last_logits is not None
         export_onnx(model, tmp_path / f'{name}.onnx', torch.device('cpu'))
+
+
+def test_ordinal_nll_matches_threshold_bce_and_prefers_near_misses():
+    """Порядковый лосс = сумма BCE по порогам на CDF из softmax; промах на соседа дешевле дальнего."""
+    from src.losses import ordinal_nll
+    torch.manual_seed(1)
+    logits = torch.randn(6, 5, dtype=torch.float64)
+    target = torch.tensor([0, 1, 2, 3, 4, 2])
+    prob = torch.softmax(logits, -1)
+    gt = torch.flip(torch.cumsum(torch.flip(prob, [-1]), -1), [-1])[:, 1:]      # P(y > v_k)
+    above = (target.unsqueeze(-1) > torch.arange(4)).double()
+    manual = -(above * gt.log() + (1 - above) * (1 - gt).log()).sum(-1)
+    np.testing.assert_allclose(ordinal_nll(logits, target).numpy(), manual.numpy(), rtol=1e-9)
+    # Вся масса на корзине 1: истина 2 (сосед) дешевле, чем истина 4 (дальняя). У CE они равны.
+    sharp = torch.full((1, 5), -30.0, dtype=torch.float64)
+    sharp[0, 1] = 0.0
+    near, far = ordinal_nll(sharp, torch.tensor([2])), ordinal_nll(sharp, torch.tensor([4]))
+    assert near < far
