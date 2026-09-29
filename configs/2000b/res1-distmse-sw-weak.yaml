@@ -1,0 +1,6 @@
+note: "R 2000b, перевеска посл. по std a6 вдвое слабее в логарифме: 0.63…1.58 вместо 0.4…2.5"
+extends: res1-distmse.yaml
+slug: wnn-res-2000-b1-l96-distmse-sww
+train:
+  seq_weight_low: 0.632
+  seq_weight_high: 1.581
