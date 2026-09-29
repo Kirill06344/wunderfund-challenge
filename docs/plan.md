@@ -16,6 +16,7 @@
 | MLP + распределительная голова, полный train (`wnn-mlp256-distmse-full`) | badzhik | обучается, ~04:30 | `kaggle_train.py --config configs/full/mlp256-distmse.yaml --fetch-only` → `03_validate.sh` → `dump_preds.py` |
 | скрин поток 96 (`wnn-res-2000-b1-l96-d96-distmse`) | uliabzh | **готов**: 0.67683 / 0.4993 / 0.4664 | — (выгружен) |
 | скрин res-GRU + distmse (`wnn-res-2000-b1-g96-distmse`) | uliabzh | **готов, выигрывает**: R+rGd+Md 0.68039 против R+dL+Md 0.67947 (вне маски +0.0020) | полный train — `configs/full/resgru1-distmse.yaml` |
+| **res-GRU + distmse, полный train (`wnn-resgru1-distmse-full`)** | badzhik | обучается с 04:07, ~2.5–3 ч | `kaggle_train.py --config configs/full/resgru1-distmse.yaml --fetch-only` → `03_validate.sh` → `dump_preds.py` → тройки R + rGd + Md / R + dL + Md |
 | скрин CE : wMSE = 1 : 3 (`wnn-res-2000-b1-l96-distmse3`) | uliabzh | обучается | `--fetch-only --runner-user uliabzh --runner-token ~/.kaggle/ul_access_token` → validate → dump |
 | скрин CE : wMSE = 1 : 0.3 (`wnn-res-2000-b1-l96-distmse03`) | uliabzh | обучается | то же |
 
