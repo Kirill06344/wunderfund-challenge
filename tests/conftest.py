@@ -31,6 +31,8 @@ SMALL = {
                           attn_window=4, attn_dim=5),
     'res-gru-attn-dist': dict(arch='res-gru', hidden=8, layers=1, d_model=6, ffn=8,
                               attn_window=48, attn_dim=5, dist_bins=5),
+    'mamba': dict(arch='mamba', hidden=0, layers=2, d_model=6, expand=2, state=3, kernel=3),
+    'mamba-dist': dict(arch='mamba', hidden=0, layers=1, d_model=6, expand=2, state=3, dist_bins=5),
     'ssm': dict(arch='ssm', hidden=8, layers=1, state_dim=8, memory_out=4),
     'tcn': dict(arch='tcn', hidden=8, layers=2, kernel=2),
     'mlp': dict(arch='mlp', hidden=16, layers=2, ema_scales=(4.0, 16.0)),

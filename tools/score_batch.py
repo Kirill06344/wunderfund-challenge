@@ -57,6 +57,46 @@ SEQ_DIM = 'seq'
 SHAPE_SENSITIVE_OPS = {'Reshape', 'Expand', 'ConstantOfShape', 'Tile'}
 
 
+def rnn_state_names(graph) -> set:
+    """Входы/выходы-состояния op RNN: `[num_directions, batch, hidden]`, батч по оси 1."""
+    names = set()
+    for node in graph.node:
+        # DynamicQuantizeLSTM — int8-LSTM из com.microsoft, раскладка входов та же.
+        if node.op_type in ('GRU', 'LSTM', 'RNN', 'DynamicQuantizeLSTM'):
+            if len(node.input) > 5 and node.input[5]:
+                names.add(node.input[5])
+            if len(node.input) > 6 and node.input[6]:
+                names.add(node.input[6])
+            names.update(name for name in node.output[1:] if name)
+    return names
+
+
+def orphan_states(graph, hidden_names: set) -> list:
+    """Состояния-входы, не принадлежащие op RNN: буферы TCN/внимания/Mamba, EMA."""
+    return [v.name for v in graph.input
+            if len(v.type.tensor_type.shape.dim) == 3
+            and v.name != 'features' and v.name not in hidden_names]
+
+
+def stepify(onnx_path: Path) -> bytes:
+    """Шаговый граф с динамическим батчем: для прогона многих посл. в ногу, шаг за шагом.
+
+    Ось батча — 1 у состояний op RNN, 0 у всего остального (признаки, прогноз, буферы).
+    """
+    model = onnx.load(str(onnx_path))
+    graph = model.graph
+    del graph.value_info[:]
+    hidden_names = rnn_state_names(graph)
+    for value in list(graph.input) + list(graph.output):
+        dims = value.type.tensor_type.shape.dim
+        if len(dims) != 3:
+            continue
+        axis = 1 if value.name in hidden_names else 0
+        dims[axis].ClearField('dim_value')
+        dims[axis].dim_param = BATCH_DIM
+    return model.SerializeToString()
+
+
 def batchify(onnx_path: Path) -> bytes:
     """Сделать оси batch и seq динамическими. Возвращает модель в памяти.
 
@@ -71,15 +111,7 @@ def batchify(onnx_path: Path) -> bytes:
     # они не нужны: ORT выведет их заново из динамических осей.
     del graph.value_info[:]
 
-    hidden_names = set()
-    for node in graph.node:
-        # DynamicQuantizeLSTM — int8-LSTM из com.microsoft, раскладка входов та же.
-        if node.op_type in ('GRU', 'LSTM', 'RNN', 'DynamicQuantizeLSTM'):
-            if len(node.input) > 5 and node.input[5]:
-                hidden_names.add(node.input[5])
-            if len(node.input) > 6 and node.input[6]:
-                hidden_names.add(node.input[6])
-            hidden_names.update(name for name in node.output[1:] if name)
+    hidden_names = rnn_state_names(graph)
 
     risky = sorted({n.op_type for n in graph.node if n.op_type in SHAPE_SENSITIVE_OPS})
     if risky:
@@ -92,9 +124,7 @@ def batchify(onnx_path: Path) -> bytes:
     # и молча выдаст не рекурсию, а чепуху. Такой граф батчем гонять нельзя —
     # нужен отдельный `*_batch.onnx`, которому память считают снаружи
     # (как `model_batch.onnx` для отклонений от EMA), либо построчный скорер.
-    orphan = [v.name for v in graph.input
-              if len(v.type.tensor_type.shape.dim) == 3
-              and v.name != 'features' and v.name not in hidden_names]
+    orphan = orphan_states(graph, hidden_names)
     if orphan:
         raise ValueError(
             f'состояния {orphan} не принадлежат ни одному op RNN: рекуррентность '
@@ -146,6 +176,20 @@ class BatchRunner:
     """Прогон сразу нескольких последовательностей целиком."""
 
     def __init__(self, onnx_path: Path, threads: int):
+        graph = onnx.load(str(onnx_path)).graph
+        hidden = rnn_state_names(graph)
+        # Шаговый граф с буферами вне op RNN (TCN, внимание, Mamba) развернуть во времени нельзя —
+        # гоняем его как есть, B посл. в ногу по шагам: тот же граф, что уходит в сабмит.
+        self.lockstep = bool(orphan_states(graph, hidden))
+        if self.lockstep:
+            self.session = make_session(stepify(onnx_path), threads)
+            self.state_specs = [(i.name, [int(d) if isinstance(d, int) else 1 for d in i.shape],
+                                 1 if i.name in hidden else 0)
+                                for i in self.session.get_inputs() if i.name != 'features']
+            outputs = [o.name for o in self.session.get_outputs()]
+            self.prediction_name, self.state_outputs = outputs[0], outputs[1:]
+            self.features_name, self.width, self.ema_scales = 'features', N_FEATURES, ()
+            return
         self.session = make_session(batchify(onnx_path), threads)
         inputs = self.session.get_inputs()
         # Вход признаков ищем по имени, а не по ширине: при hidden == 112
@@ -190,8 +234,25 @@ class BatchRunner:
             wide[:, step, 1:] = deviation
         return wide.reshape(batch, steps, -1)
 
+    def run_lockstep(self, features: np.ndarray) -> np.ndarray:
+        batch, steps, _ = features.shape
+        states = {}
+        for name, shape, axis in self.state_specs:
+            shape = list(shape)
+            shape[axis] = batch
+            states[name] = np.zeros(shape, dtype=np.float32)
+        names = [name for name, _, _ in self.state_specs]
+        out = np.empty((batch, steps, len(TARGET_COLUMNS)), dtype=np.float32)
+        for step in range(steps):
+            result = self.session.run(None, {self.features_name: features[:, step:step + 1], **states})
+            out[:, step] = result[0][:, 0]
+            states = dict(zip(names, result[1:]))
+        return out
+
     def run(self, features: np.ndarray) -> np.ndarray:
         """(B, T, 112) float32 -> (B, T, 2) float32."""
+        if self.lockstep:
+            return self.run_lockstep(features)
         batch = features.shape[0]
         if self.ema_scales:
             features = self.augment(features)

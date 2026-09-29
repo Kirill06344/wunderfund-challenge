@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from .base import N_FEATURES, N_TARGETS, DistHead, MultiHead, SplitHead, StackBase
 from .recurrent import CELLS, RecurrentStack
+from .mamba import MambaStack
 from .mlp import MLPStack
 from .residual import ResidualStack
 from .ssm import SSMStack, diagonal_scan
 from .tcn import TCNStack, ZeroStateWrapper
 
-ARCHITECTURES = ('gru', 'lstm', 'milstm', 'ssm', 'ssm-lstm', 'tcn', 'res-lstm', 'res-gru', 'mlp')
+ARCHITECTURES = ('gru', 'lstm', 'milstm', 'ssm', 'ssm-lstm', 'tcn', 'res-lstm', 'res-gru', 'mlp', 'mamba')
 
 
 def build(arch: str, hidden: int, layers: int, standardize: bool = False,
@@ -29,6 +30,10 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
                               head_hidden=head_hidden, dropout=dropout,
                               num_embed=num_embed, a7_embed=a7_embed, a7_count=a7_count,
                               side_mlp=side_mlp, heads=heads, dist_bins=dist_bins)
+    if arch == 'mamba':
+        if standardize or ema_scales or head_hidden or dropout or num_embed or a7_embed or side_mlp or heads > 1:
+            raise ValueError('mamba: только --d-model, --layers, --mamba-expand, --mamba-state, --dist')
+        return MambaStack(layers=layers, dist_bins=dist_bins, **extra)
     if side_mlp or heads > 1 or (dist_bins and not arch.startswith('res-') and arch != 'mlp'):
         raise ValueError(f'{arch}: --side-mlp и --heads есть только у gru/lstm/milstm, --dist — ещё у res-* и mlp')
     if arch == 'mlp':
@@ -59,6 +64,6 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
     raise ValueError(f'неизвестная архитектура {arch!r}, есть {ARCHITECTURES}')
 
 
-__all__ = ['ARCHITECTURES', 'MLPStack', 'N_FEATURES', 'N_TARGETS', 'RecurrentStack', 'ResidualStack',
+__all__ = ['ARCHITECTURES', 'MambaStack', 'MLPStack', 'N_FEATURES', 'N_TARGETS', 'RecurrentStack', 'ResidualStack',
            'SSMStack', 'SplitHead', 'StackBase', 'TCNStack', 'ZeroStateWrapper', 'build',
            'diagonal_scan']

@@ -10,7 +10,7 @@ from conftest import ROOT, make_model
 from src.export import export_onnx, export_tcn_batch_onnx
 
 sys.path.insert(0, str(ROOT / 'tools'))
-from score_batch import batchify  # noqa: E402
+from score_batch import BatchRunner, batchify  # noqa: E402
 
 # EMA-граф и TCN для батча нужны отдельные *_batch.onnx — здесь только шаговые.
 STEP = ['gru', 'lstm', 'lstm-ple', 'lstm-relu', 'lstm-plp', 'lstm-fc', 'lstm-a7', 'res-lstm',
@@ -104,3 +104,19 @@ def test_state_buffers_step_and_zero_state_batch_graphs_match_torch(name, tmp_pa
     batch = ort.InferenceSession(batchify(batch_path), providers=['CPUExecutionProvider'])
     out = batch.run(None, {'features': x.numpy()})[0]
     np.testing.assert_allclose(out, expected, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize('name', ['mamba', 'mamba-dist', 'res-lstm-attn'])
+def test_lockstep_runner_on_step_graph_matches_torch(name, tmp_path):
+    """Графы с буферами вне op RNN скорер гоняет в ногу: B посл. шаг за шагом тем же шаговым графом."""
+    model = make_model(name)
+    path = tmp_path / 'model.onnx'
+    export_onnx(model, path, torch.device('cpu'))
+    model.eval()
+    torch.manual_seed(6)
+    x = torch.randn(3, 50, 112)
+    with torch.no_grad():
+        expected = model(x, *model.zero_state(3, 'cpu'))[0].numpy()
+    runner = BatchRunner(path, threads=1)
+    assert runner.lockstep
+    np.testing.assert_allclose(runner.run(x.numpy()), expected, rtol=1e-4, atol=1e-5)

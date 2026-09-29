@@ -1,0 +1,7 @@
+note: "Mamba (селективный SSM), 1 блок, поток 64, E = 128, N = 16, свёртка 4 + распределительная голова — против R на 2000b; такт +6 мкс к R"
+extends: res1-distmse.yaml
+slug: wnn-mamba-2000-b1-d64-distmse
+train:
+  arch: mamba
+  mamba_expand: 2
+  mamba_state: 16

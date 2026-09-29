@@ -201,6 +201,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--attn-window', type=int, default=0,
                         help='res-*: внимание по окну последних W шагов после RNN (0 — нет)')
     parser.add_argument('--attn-dim', type=int, default=32, help='res-*: ширина ключей/значений внимания')
+    parser.add_argument('--mamba-expand', type=int, default=2, help='mamba: расширение потока E = expand·d')
+    parser.add_argument('--mamba-state', type=int, default=16, help='mamba: размер состояния N на канал')
     parser.add_argument('--beta1', type=float, default=0.9)
     parser.add_argument('--beta2', type=float, default=0.999)
     parser.add_argument('--scheduler', choices=('onecycle', 'constant', 'step'), default='onecycle',
@@ -395,6 +397,8 @@ def main(argv=None):
         extra = {'d_model': args.d_model, 'ffn': args.ffn}
         if args.attn_window:
             extra.update(attn_window=args.attn_window, attn_dim=args.attn_dim)
+    if args.arch == 'mamba':
+        extra = {'d_model': args.d_model, 'expand': args.mamba_expand, 'state': args.mamba_state}
     a7_values = None
     if args.a7_embed:
         a7_values = a7_vocabulary(train_x, args.stats_stride)
