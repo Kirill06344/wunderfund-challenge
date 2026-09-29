@@ -1,0 +1,5 @@
+note: "R с двумя residual-блоками, полный train: на 2000b res2 против ctl +0.0013 / +0.0035 / +0.0040 (2 сида), отвергнут по такту"
+extends: reslstm1-distmse.yaml
+slug: wnn-reslstm2-distmse-full
+train:
+  layers: 2

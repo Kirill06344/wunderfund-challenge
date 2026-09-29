@@ -1,0 +1,5 @@
+note: "R с LSTM-256 вместо 96, полный train: ёмкость на полном train не проверялась, в int8 ширина почти бесплатна (+4 мкс)"
+extends: reslstm1-distmse.yaml
+slug: wnn-reslstm1-h256-distmse-full
+train:
+  hidden: 256
