@@ -26,6 +26,9 @@ int8, свёрнутые головы): valid 0.68743 / вне маски 0.4929
 `full/reslstm1-h256-distmse` (W, LSTM-256) и `full/reslstm2-distmse` (B2, 2 блока), ~4–5 ч. Сравнение с R
 (0.68488 / 0.5176 / 0.4869). Составы: **W + Md** (~50 мкс) и **B2 + Md** (~62 мкс) обгоняют тройку, если модель лучше R
 на ≥ 0.0013 (разрыв пары R + Md и тройки на полном train); W + rGd + Md ~72.6 мкс — только если ужать участника на ~3 мкс.
+**Mamba** (селективный SSM, `--arch mamba`): такт +6 мкс к R, скрин `2000b/mamba-distmse` ждёт свободного слота
+uliabzh (лимит 2 GPU-сессии) и уходит сам, как освободится. Valid для Mamba — шаговым графом «в ногу»
+(`score_batch.py`, режим lockstep; батчевого графа у неё нет), `SCORE_BATCH=64` быстрее.
 Забрать: `kaggle_train.py --config configs/full/<…>.yaml --fetch-only --runner-user uliabzh --runner-token
 ~/.kaggle/ul_access_token` → `03_validate.sh` → `dump_preds.py`.
 
