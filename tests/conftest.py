@@ -26,6 +26,11 @@ SMALL = {
     'lstm-a7': dict(arch='lstm', hidden=8, layers=1, a7_embed=3, a7_count=5),
     'res-lstm': dict(arch='res-lstm', hidden=8, layers=2, d_model=6, ffn=8),
     'res-gru': dict(arch='res-gru', hidden=8, layers=1, d_model=6, ffn=8),
+    # Окно 4 — короче чанка теста переноса (32), окно 48 — длиннее.
+    'res-lstm-attn': dict(arch='res-lstm', hidden=8, layers=2, d_model=6, ffn=8,
+                          attn_window=4, attn_dim=5),
+    'res-gru-attn-dist': dict(arch='res-gru', hidden=8, layers=1, d_model=6, ffn=8,
+                              attn_window=48, attn_dim=5, dist_bins=5),
     'ssm': dict(arch='ssm', hidden=8, layers=1, state_dim=8, memory_out=4),
     'tcn': dict(arch='tcn', hidden=8, layers=2, kernel=2),
     'mlp': dict(arch='mlp', hidden=16, layers=2, ema_scales=(4.0, 16.0)),
@@ -45,6 +50,11 @@ def make_model(name):
         model.reg_head.set_values(torch.tensor([-2.0, -0.5, 0.0, 0.7, 2.0]))
     if getattr(model, 'side', None) is not None:
         model.set_side_stats(torch.linspace(-1, 1, 112), torch.full((112,), 2.0))
+    if getattr(model, 'attn', None) is not None:
+        # Выход внимания инициализирован нулём — без этого тесты проверяли бы тождество.
+        for layer in model.attn:
+            torch.nn.init.normal_(layer.out.weight)
+            torch.nn.init.normal_(layer.lag_bias)
     if getattr(model, 'a7_linear', None) is not None:
         model.set_embedding_stats(a7_values=torch.linspace(-2, 2, SMALL[name]['a7_count']))
     return model.eval()

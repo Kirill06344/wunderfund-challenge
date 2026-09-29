@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import torch  # noqa: E402
 
-from src.export import export_batch_onnx, export_onnx  # noqa: E402
+from src.export import export_batch_onnx, export_onnx, export_tcn_batch_onnx  # noqa: E402
 from src.models import build  # noqa: E402
 
 
@@ -30,6 +30,8 @@ def rebuild(args: dict, state: dict):
     extra = {}
     if args['arch'].startswith('res-'):
         extra = {'d_model': args['d_model'], 'ffn': args['ffn']}
+        if args.get('attn_window'):
+            extra.update(attn_window=args['attn_window'], attn_dim=args['attn_dim'])
     if args.get('dist'):
         extra['dist_bins'] = int(state['reg_head.values'].numel())
     ema_scales = tuple(float(s) for s in str(args.get('ema_scales', '')).replace(',', ' ').split())
@@ -56,6 +58,8 @@ def main():
     export_onnx(model, dst / f'{a.stem}.onnx', cpu)
     if model.ema_scales:
         export_batch_onnx(model, dst / f'{a.stem}_batch.onnx', cpu)
+    if getattr(model, 'attn', None) is not None:
+        export_tcn_batch_onnx(model, dst / f'{a.stem}_batch.onnx', cpu)
     shutil.copy(src / 'training_log.json', dst / 'training_log.json')
     print(f'{dst}/{a.stem}.onnx')
 

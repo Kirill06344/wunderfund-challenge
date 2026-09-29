@@ -68,6 +68,10 @@ class TCNStack(StackBase):
         return tuple(torch.zeros((batch, span, self.hidden), device=device)
                      for span in self.spans())
 
+    def batch_zero_state(self, features) -> list:
+        """Нулевые буферы внутри батчевого графа (`ZeroStateWrapper`): батч из входа."""
+        return [features.new_zeros(features.shape[0], span, self.hidden) for span in self.spans()]
+
     @property
     def receptive_field(self) -> int:
         return 1 + sum(self.spans())
@@ -105,14 +109,15 @@ class TCNStack(StackBase):
 
 
 class ZeroStateWrapper(nn.Module):
-    """Батчевый граф: вся последовательность за вызов, состояния нулевые внутри."""
+    """Батчевый граф: вся последовательность за вызов, состояния нулевые внутри.
 
-    def __init__(self, model: TCNStack):
+    Для моделей, чьё состояние — не только op RNN (буферы TCN, окно внимания `res-*`): их
+    `batch_zero_state(features)` строит нули с батчем из входа.
+    """
+
+    def __init__(self, model):
         super().__init__()
         self.model = model
 
     def forward(self, features):
-        batch = features.shape[0]
-        states = [features.new_zeros(batch, span, self.model.hidden)
-                  for span in self.model.spans()]
-        return self.model(features, *states)[0]
+        return self.model(features, *self.model.batch_zero_state(features))[0]

@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from conftest import ROOT, make_model
-from src.export import export_onnx
+from src.export import export_onnx, export_tcn_batch_onnx
 
 sys.path.insert(0, str(ROOT / 'tools'))
 from score_batch import batchify  # noqa: E402
@@ -73,3 +73,34 @@ def test_step_graph_with_ema_state_matches_torch(name, tmp_path):
         rows.append(out[0][0, 0])
         states = out[1:]
     np.testing.assert_allclose(np.stack(rows), expected, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize('name', ['res-lstm-attn', 'res-gru-attn-dist', 'tcn'])
+def test_state_buffers_step_and_zero_state_batch_graphs_match_torch(name, tmp_path):
+    """Буферы (окно внимания, TCN) — не op RNN: шаговый граф построчно и отдельный батчевый граф
+    с нулями внутри, прогнанный через batchify, как в скорере, обязаны совпасть с torch."""
+    model = make_model(name)
+    step, batch_path = tmp_path / 'model.onnx', tmp_path / 'model_batch.onnx'
+    export_onnx(model, step, torch.device('cpu'))
+    export_tcn_batch_onnx(model, batch_path, torch.device('cpu'))
+    model.eval()
+    torch.manual_seed(5)
+    x = torch.randn(2, 70, 112)
+    with torch.no_grad():
+        expected = model(x, *model.zero_state(2, 'cpu'))[0].numpy()
+
+    session = ort.InferenceSession(str(step), providers=['CPUExecutionProvider'])
+    names = [i.name for i in session.get_inputs()]
+    states = [s.numpy() for s in model.zero_state(1, 'cpu')]
+    rows = []
+    for t in range(70):
+        out = session.run(None, dict(zip(names, [x[:1, t:t + 1].numpy(), *states])))
+        rows.append(out[0][0, 0])
+        states = out[1:]
+    np.testing.assert_allclose(np.stack(rows), expected[0], rtol=1e-4, atol=1e-5)
+
+    with pytest.raises(ValueError, match='не принадлежат ни одному op RNN'):
+        batchify(step)
+    batch = ort.InferenceSession(batchify(batch_path), providers=['CPUExecutionProvider'])
+    out = batch.run(None, {'features': x.numpy()})[0]
+    np.testing.assert_allclose(out, expected, rtol=1e-4, atol=1e-5)

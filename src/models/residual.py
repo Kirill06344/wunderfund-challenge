@@ -10,6 +10,9 @@
 (как `rnn_multiplier`), а FFN добавляет нелинейность на шаге без памяти.
 Голый стек из 3 слоёв у нас проигрывал (docs/results/training.md), этот — не проверялся.
 
+Опционально (`attn_window > 0`) после RNN в каждом блоке — внимание по окну последних W шагов
+потока (`WindowAttention`): прямой доступ к недавнему прошлому вместо одного сжатого состояния.
+
 RMSNorm написан руками: `nn.RMSNorm` в opset 17 не экспортируется. Форма записи
 подобрана под слияние узлов в ORT (такт — узлы, а не FLOPs, docs/results/latency.md);
 своего Reshape нет — батчевый скорер делает оси графа динамическими без зашитых форм.
@@ -46,10 +49,73 @@ class ResidualBlock(nn.Module):
         self.down = nn.Linear(ffn // 2, d_model)
 
 
+class WindowAttention(nn.Module):
+    """Одна голова внимания по окну последних W шагов, включая текущий: x ← x + out(attn(norm(x))).
+
+    Состояние — пары [ключ, значение] W последних шагов одним буфером `[batch, W, 2·dim]` (батч по
+    нулевой оси, как у TCN: в шаговом графе нет Transpose), старые в начале окна. Позиция —
+    обучаемое смещение логита на каждый лаг. Нулевой буфер до начала последовательности даёт
+    логит = смещение и нулевой вклад — одинаково в обучении, построчно и в батчевом графе.
+
+    Ключи и значения в одном буфере — ради узлов графа (такт — узлы, а не FLOPs): запрос
+    дополнен нулями на половине значений, поэтому Σ(буфер·запрос) — это k·q; смесь окна —
+    [Σπk, Σπv], и выходная проекция берёт только вторую половину. Один Gemm, один Concat и один
+    Slice вместо двух; нулевые половины весов ORT сворачивает в константы.
+
+    `out` инициализирован нулём: в начале обучения блок — тождество, модель стартует ровно как без
+    внимания, а веса остальных слоёв при том же сиде те же (модули внимания создаются последними).
+
+    Два пути одной функции, как у TCN: T = 1 — сдвиг окна и свёртка по нему; T > 1 — W срезов по
+    `[буфер, пары]`, без unfold и Reshape: так батчевый граф экспортируется с динамическими осями.
+    """
+
+    def __init__(self, d_model: int, dim: int, window: int):
+        super().__init__()
+        self.window = window
+        self.dim = dim
+        self.scale = dim ** -0.5
+        self.norm = RMSNorm(d_model)
+        self.query = nn.Linear(d_model, dim)
+        self.key = nn.Linear(d_model, dim)
+        self.value = nn.Linear(d_model, dim)
+        self.out = nn.Linear(dim, d_model)
+        nn.init.zeros_(self.out.weight)
+        nn.init.zeros_(self.out.bias)
+        self.lag_bias = nn.Parameter(torch.zeros(window))  # по позиции окна: [старейший … текущий]
+
+    def forward(self, x, pairs):
+        z = self.norm(x)
+        q_pad = self.query.weight.new_zeros(self.dim, self.query.in_features)
+        # Масштаб — в веса запроса: ORT сворачивает произведение параметра на константу.
+        q = nn.functional.linear(z, torch.cat([self.query.weight * self.scale, q_pad]),
+                                 torch.cat([self.query.bias * self.scale, self.query.bias.new_zeros(self.dim)]))
+        kv = nn.functional.linear(z, torch.cat([self.key.weight, self.value.weight]),
+                                  torch.cat([self.key.bias, self.value.bias]))
+        out_weight = torch.cat([self.out.weight.new_zeros(self.out.out_features, self.dim),
+                                self.out.weight], 1)
+        full = torch.cat([pairs, kv], 1)
+        steps = x.shape[1]
+        if steps == 1:
+            window = full[:, 1:]
+            logits = (window * q).sum(-1, keepdim=True) + self.lag_bias.view(1, -1, 1)
+            mixed = (torch.softmax(logits, 1) * window).sum(1, keepdim=True)
+            return x + nn.functional.linear(mixed, out_weight, self.out.bias), window
+        # Позиция окна i ↔ шаг t − (W − 1 − i); в `full` это срез [i + 1, i + 1 + T).
+        logits = torch.stack([(full[:, i + 1:i + 1 + steps] * q).sum(-1)
+                              for i in range(self.window)], -1) + self.lag_bias
+        weights = torch.softmax(logits, -1)
+        mixed = weights[..., :1] * full[:, 1:1 + steps]
+        for i in range(1, self.window):
+            mixed = mixed + weights[..., i:i + 1] * full[:, i + 1:i + 1 + steps]
+        return (x + nn.functional.linear(mixed, out_weight, self.out.bias),
+                full[:, full.shape[1] - self.window:])
+
+
 class ResidualStack(StackBase):
     def __init__(self, cell: str = 'lstm', hidden: int = 96, layers: int = 2,
                  d_model: int = 64, ffn: int = 256, standardize: bool = False,
-                 num_embed: str = '', a7_embed: int = 0, a7_count: int = 0, dist_bins: int = 0):
+                 num_embed: str = '', a7_embed: int = 0, a7_count: int = 0, dist_bins: int = 0,
+                 attn_window: int = 0, attn_dim: int = 32):
         if cell not in CELLS:
             raise ValueError(f'неизвестная ячейка {cell!r}')
         if ffn % 2:
@@ -63,14 +129,23 @@ class ResidualStack(StackBase):
         # Распределительная голова (--dist) — та же, что у RecurrentStack; иначе прежний Linear.
         self.reg_head = DistHead(d_model, dist_bins) if dist_bins else nn.Linear(d_model, N_TARGETS)
         self.build_embeddings(a7_count)
+        # Последними: без внимания выборка из RNG та же, что до его появления.
+        self.attn_window = attn_window
+        self.attn_dim = attn_dim
+        self.attn = (nn.ModuleList(WindowAttention(d_model, attn_dim, attn_window)
+                                   for _ in range(layers)) if attn_window else None)
 
     @property
     def states_per_layer(self) -> int:
         return 2 if self.cell == 'lstm' else 1
 
     @property
-    def n_net_states(self) -> int:
+    def n_rnn_states(self) -> int:
         return len(self.blocks) * self.states_per_layer
+
+    @property
+    def n_net_states(self) -> int:
+        return self.n_rnn_states + (len(self.blocks) if self.attn is not None else 0)
 
     @property
     def first_linear(self):
@@ -82,15 +157,28 @@ class ResidualStack(StackBase):
             names.append(f'hidden_{i}')
             if self.states_per_layer == 2:
                 names.append(f'cell_{i}')
+        if self.attn is not None:
+            names += [f'pairs_{i}' for i in range(len(self.blocks))]
         return tuple(names)
 
     def zero_state(self, batch: int, device) -> tuple:
-        return tuple(torch.zeros((1, batch, self.hidden), device=device)
-                     for _ in range(self.n_net_states))
+        rnn = tuple(torch.zeros((1, batch, self.hidden), device=device)
+                    for _ in range(self.n_rnn_states))
+        if self.attn is None:
+            return rnn
+        return rnn + tuple(torch.zeros((batch, self.attn_window, 2 * self.attn_dim), device=device)
+                           for _ in self.blocks)
+
+    def batch_zero_state(self, features) -> list:
+        """Нулевые состояния внутри батчевого графа (`ZeroStateWrapper`): батч из входа."""
+        batch = features.shape[0]
+        rnn = [features.new_zeros(1, batch, self.hidden) for _ in range(self.n_rnn_states)]
+        return rnn + [features.new_zeros(batch, self.attn_window, 2 * self.attn_dim)
+                      for _ in range(self.n_net_states - self.n_rnn_states)]
 
     def forward_net(self, out, states):
         x = self.inp(out)
-        outgoing = []
+        outgoing, attn_out = [], []
         for i, block in enumerate(self.blocks):
             z = block.norm1(x)
             if self.states_per_layer == 2:
@@ -100,13 +188,16 @@ class ResidualStack(StackBase):
                 z, h = block.rnn(z, states[i])
                 outgoing.append(h)
             x = x + block.proj(z)
+            if self.attn is not None:
+                x, pairs = self.attn[i](x, states[self.n_rnn_states + i])
+                attn_out.append(pairs)
             # Два матмула с постоянными срезами весов вместо chunk: chunk в графе —
             # Shape/Gather/Slice на каждом шаге, срез параметра сворачивается в константу.
             z, half = block.norm2(x), block.down.in_features
             value = nn.functional.linear(z, block.up.weight[:half], block.up.bias[:half])
             gate = nn.functional.linear(z, block.up.weight[half:], block.up.bias[half:])
             x = x + block.down(value * nn.functional.silu(gate))
-        return self.reg_head(x), outgoing
+        return self.reg_head(x), outgoing + attn_out
 
     def forward(self, features, *states):
         out, trailing = self.prepare_input(features, states)
