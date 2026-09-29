@@ -4,26 +4,19 @@
 [archive/plan-2026-09.md](archive/plan-2026-09.md). Правило файла: сделанное отсюда
 уходит — строкой в свою тему `results/`, закрытое — в [results/closed.md](results/closed.md).
 
-## Сейчас (28.09)
+## Сейчас (29.09)
 
 **Лучший LB 0.6569** — тройка R+dL+M с весами, int8, один граф, полный train (`rdm-fhw`, сервер 53:06, в лимите). Сервер ≈ 0.78 мин на локальную мкс → порог 58 мин ≈ 74 мкс. Финалист ≤ ~58 мин сервера (60 − плавание ±2). Топ-8 от 0.6632,
 лидер 0.6651: не хватает ~0.007, отдельные рычаги дают ≤ 0.003 каждый.
 
-**Утром 29.09 забрать и проверить** (ядра Kaggle дорабатывают ночью, локальные ожидалки остановлены):
+**Утренние ядра 29.09 забраны и разобраны.** Результат — новый кандидат **`rgmd-fhw`** (R + rGd + Md, 0.4 / 0.35 / 0.25,
+int8, свёрнутые головы): valid 0.68743 / вне маски 0.49298 против 0.68691 / 0.49126 у `rdm-fhw`; такт ×1.05 к нему →
+сервер ~55–56 мин; прогноз LB 0.6571…0.6574 ([ensembles](results/ensembles.md), [latency](results/latency.md)).
+Архив `runs/submissions/rgmd-fhw.zip` прошёл контракт, детерминизм, автономность — **отправить руками**.
 
-| что | где | статус на 04:01 | команда |
-|---|---|---|---|
-| MLP + распределительная голова, полный train (`wnn-mlp256-distmse-full`) | badzhik | обучается, ~04:30 | `kaggle_train.py --config configs/full/mlp256-distmse.yaml --fetch-only` → `03_validate.sh` → `dump_preds.py` |
-| скрин поток 96 (`wnn-res-2000-b1-l96-d96-distmse`) | uliabzh | **готов**: 0.67683 / 0.4993 / 0.4664 | — (выгружен) |
-| скрин res-GRU + distmse (`wnn-res-2000-b1-g96-distmse`) | uliabzh | **готов, выигрывает**: R+rGd+Md 0.68039 против R+dL+Md 0.67947 (вне маски +0.0020) | полный train — `configs/full/resgru1-distmse.yaml` |
-| **res-GRU + distmse, полный train (`wnn-resgru1-distmse-full`)** | badzhik | обучается с 04:07, ~2.5–3 ч | `kaggle_train.py --config configs/full/resgru1-distmse.yaml --fetch-only` → `03_validate.sh` → `dump_preds.py` → тройки R + rGd + Md / R + dL + Md |
-| скрин CE : wMSE = 1 : 3 (`wnn-res-2000-b1-l96-distmse3`) | uliabzh | обучается | `--fetch-only --runner-user uliabzh --runner-token ~/.kaggle/ul_access_token` → validate → dump |
-| скрин CE : wMSE = 1 : 0.3 (`wnn-res-2000-b1-l96-distmse03`) | uliabzh | обучается | то же |
-
-Сравнивать с R на 2000b (`wnn-res-2000-b1-l96-distmse`: 0.67463 / 0.4988 / 0.4663) и в тройках
-(`ensemble_combos.py` R= dL= M= Md=…). Главный кандидат: **res-GRU + distmse** — вровень с R, сильнее dL
-(0.67284), ячейка другая → напарник вместо dL; если в тройке выиграет — полный train. Для полной тройки:
-R + dL + Md (если Md на полном train подтвердится) — веса — `tools/blend_weights.py <слаги>`, собрать `WEIGHTS=… 04_candidate_ens.sh`.
+- rGd на полном train 0.68457 — вровень с R; Md 0.67940 — к M +0.0050. Четвёрка R + dL + rGd + Md — +0.0002, не окупает такт.
+- Скрины R: CE : wMSE 1 : 3 / 1 : 0.3 и поток 96 — в шуме, закрыто ([architecture](results/architecture.md)).
+- Дальше по правилу финалистов: trval-версии R, rGd, Md для второго слота.
 
 Что установлено за последние дни и определяет направление:
 
