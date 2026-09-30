@@ -1,0 +1,8 @@
+note: "R + мягкий вес строк по прогнозу маски (floor 0.50): на простой GRU +0.003 (два сида), на LSTM-96 ноль; на R + distmse не проверялось. Оценка — только нечётные посл. valid (предсказатель учился на чётных)"
+extends: res1-distmse.yaml
+slug: wnn-res-2000-b1-l96-distmse-mask50
+kaggle:
+  extra_data: [wnn-mask-2000b]
+train:
+  loss_mask: /kaggle/input/wnn-mask-2000b
+  mask_floor: 0.50
