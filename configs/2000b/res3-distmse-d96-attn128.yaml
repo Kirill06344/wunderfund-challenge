@@ -1,0 +1,5 @@
+note: "B3-d96 + внимание по окну 128 — внимание на LB +0.0013 поверх одного блока: складывается ли с глубиной"
+extends: res3-distmse-d96.yaml
+slug: wnn-res-2000-b3-l96-d96-distmse-attn128
+train:
+  attn_window: 128

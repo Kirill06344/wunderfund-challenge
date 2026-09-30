@@ -1,0 +1,5 @@
+note: "rGd с потоком 96 — у LSTM поток 96 малый плюс вне скоримых; кандидат на замену GRU-участника пятёрки"
+extends: res1-gru-distmse.yaml
+slug: wnn-res-2000-b1-g96-d96-distmse
+train:
+  d_model: 96

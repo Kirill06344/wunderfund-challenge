@@ -1,0 +1,6 @@
+note: "GRU-96 + распределительная голова + wMSE — самый непохожий RNN-напарник R (ρ 0.975), distmse ей не давали"
+extends: gru-ctl.yaml
+slug: wnn-gru-2000-h96-distmse
+train:
+  dist: true
+  dist_mse: 1.0
