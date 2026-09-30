@@ -1,0 +1,5 @@
+note: "res-GRU с двумя residual-блоками на 2000b — прежде 6 ч полного rG2: плюс ли второй блок у GRU и вклад в ансамбль"
+extends: res1-gru-distmse.yaml
+slug: wnn-res-2000-b2-g96-distmse
+train:
+  layers: 2

@@ -1,0 +1,5 @@
+note: "R с двумя residual-блоками на 2000b — лесенка 1 / 2 / 3 блока на одних данных: даёт ли третий блок сверх второго"
+extends: res1-distmse.yaml
+slug: wnn-res-2000-b2-l96-distmse
+train:
+  layers: 2
