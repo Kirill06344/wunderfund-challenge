@@ -1,0 +1,5 @@
+note: "B3 с потоком 96, полный train: на 2000b к R +0.0031 / +0.0006 / 0.0000 (перекос трёх блоков снят), к B3 с потоком 64 +0.0010 / +0.0017 / +0.0019"
+extends: reslstm3-distmse.yaml
+slug: wnn-reslstm3-d96-distmse-full
+train:
+  d_model: 96

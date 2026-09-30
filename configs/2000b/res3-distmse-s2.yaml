@@ -1,0 +1,5 @@
+note: "res3-distmse, сид 2 — пара поток 64 / 96 на втором сиде перед 10 ч полного B3"
+extends: res3-distmse.yaml
+slug: wnn-res-2000-b3-l96-distmse-s2
+train:
+  seed: 2
