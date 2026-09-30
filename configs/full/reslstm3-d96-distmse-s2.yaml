@@ -1,0 +1,7 @@
+note: "B3-d96 полный train, сид 2: на 2000b два сида D вместо D + B2 в четвёрке +0.0005 (ρ сидов 0.987 — как у разных LSTM)"
+extends: reslstm3-d96-distmse.yaml
+slug: wnn-reslstm3-d96-distmse-s2-full
+kaggle:
+  timeout_minutes: 360
+train:
+  seed: 2
