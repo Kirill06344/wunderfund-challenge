@@ -84,6 +84,7 @@ import torch
 
 from src.codehash import package_hash
 from src.models import ARCHITECTURES, N_FEATURES, N_TARGETS, build
+from src.models.base import drop_inputs
 
 from src.data import (A6_INDEX, A6_NAME, HIDDEN, METRIC_CLIP, SEQ_WEIGHT_HIGH,
                            SEQ_WEIGHT_LOW, WARMUP, ConcatRows, a7_vocabulary, check_a6_index,
@@ -183,6 +184,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--seq-weight-file', default='',
                         help='множитель веса посл. из src/seqweights/<файл> (npy по всем посл. '
                              'features.npy в порядке файла), см. tools/domain_weights.py')
+    parser.add_argument('--drop-inputs', default='',
+                        help='res-*/gru/lstm: не видеть группы колонок через запятую (i1, a) — '
+                             'их веса в первом слое нули и не учатся')
     parser.add_argument('--level-shift', type=float, default=0.0,
                         help='случайный сдвиг уровня каждой колонки, постоянный внутри посл., '
                              'в долях std колонки: против запоминания точных уровней периода train')
@@ -515,6 +519,9 @@ def main(argv=None):
         print(f'стандартизация: {rows} строк, std признаков '
               f'{1 / scale.max():.3f}…{1 / scale.min():.3f}, '
               f'{time.perf_counter() - started_stats:.0f} с', flush=True)
+    if args.drop_inputs:
+        dropped = drop_inputs(model, args.drop_inputs)
+        print(f'вход без групп {args.drop_inputs}: {len(dropped)} колонок обнулены в первом слое', flush=True)
     parameters = sum(p.numel() for p in model.parameters())
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
                                   weight_decay=args.weight_decay,

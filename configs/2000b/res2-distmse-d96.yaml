@@ -1,0 +1,5 @@
+note: "B2 с потоком 96 — дешёвый шестой (~14 мкс против 18.7 у B3-d96), если догонит B3-d96"
+extends: res2-distmse.yaml
+slug: wnn-res-2000-b2-l96-d96-distmse
+train:
+  d_model: 96

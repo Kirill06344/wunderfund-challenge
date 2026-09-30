@@ -415,3 +415,33 @@ class StackBase(nn.Module):
 
     def zero_state(self, batch: int, device) -> tuple:
         raise NotImplementedError
+
+
+# Группы входных колонок для `drop_inputs`: i1 — стакан, трейды и dp/dv второго инструмента.
+INPUT_GROUPS = {'i1': range(52, 104), 'a': range(104, 112)}
+
+
+def drop_inputs(model: nn.Module, groups: str) -> list[int]:
+    """Модель не видит колонки групп: их веса в первом слое обнуляются и не учатся.
+
+    Нули держатся сами: градиент по этим весам глушится хуком, а у AdamW при нулевом градиенте
+    нулевой шаг, и распад веса нуль не сдвигает. Поэтому граф и C-шаг не меняются — ноль-столбцы
+    просто вклада не дают. Отклонения от EMA — копии колонок, выкидываются вместе с ними.
+    """
+    cols = sorted({c for g in groups.split(',') if g.strip() for c in INPUT_GROUPS[g.strip()]})
+    if getattr(model, 'num_embed', '') or getattr(model, 'a7_embed', 0):
+        raise ValueError('drop_inputs с эмбеддингами входа не поддержан')
+    if hasattr(model, 'inp'):
+        weight = model.inp.weight
+    elif hasattr(model, 'cells'):
+        weight = model.cells[0].weight_ih_l0
+    else:
+        raise ValueError(f'drop_inputs не знает {type(model).__name__}')
+    copies = 1 + len(getattr(model, 'ema_scales', ()))
+    idx = torch.tensor([k * N_FEATURES + c for k in range(copies) for c in cols], device=weight.device)
+    mask = torch.ones(weight.shape[1], device=weight.device)
+    mask[idx] = 0.0
+    with torch.no_grad():
+        weight.mul_(mask)
+    weight.register_hook(lambda grad: grad * mask)
+    return cols

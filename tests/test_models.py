@@ -40,3 +40,24 @@ def test_state_names_match_states(model_name):
     outputs = run(model, torch.zeros(1, 3, 112))
     assert outputs[0].shape == (1, 3, 2)
     assert len(outputs) - 1 == len(model.state_names()) == len(model.zero_state(1, 'cpu'))
+
+
+def test_drop_inputs_blind_after_training():
+    """Выкинутые колонки не влияют на прогноз и после шагов AdamW с распадом веса."""
+    from src.models.base import drop_inputs
+    for name in ('res-lstm-dist', 'lstm'):
+        model = make_model(name)
+        drop_inputs(model, 'i1')
+        opt = torch.optim.AdamW(model.parameters(), lr=1e-2, weight_decay=0.1)
+        torch.manual_seed(3)
+        for _ in range(3):
+            out = model(torch.randn(2, 16, 112), *model.zero_state(2, 'cpu'))[0]
+            opt.zero_grad()
+            out.pow(2).mean().backward()
+            opt.step()
+        x = torch.randn(1, 20, 112)
+        changed = x.clone()
+        changed[..., 52:104] = torch.randn(1, 20, 52) * 5
+        torch.testing.assert_close(run(model, x)[0], run(model, changed)[0], rtol=0, atol=0)
+        changed[..., :52] += 1.0
+        assert not torch.allclose(run(model, x)[0], run(model, changed)[0])

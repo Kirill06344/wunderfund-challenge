@@ -1,0 +1,5 @@
+note: "R без i1 (колонки 52–103 обнулены в первом слое) — разнообразие по входу: одиночно слабее, вопрос — непохожесть в составе"
+extends: res1-distmse.yaml
+slug: wnn-res-2000-b1-l96-distmse-i0
+train:
+  drop_inputs: i1
