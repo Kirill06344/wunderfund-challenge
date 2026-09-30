@@ -1,0 +1,5 @@
+note: "B3 с потоком 128 на 2000b — растёт ли дальше 96 (d96 к d64 +0.0010 / +0.0017 / +0.0019); заодно зонд аккаунта ripkob"
+extends: res3-distmse.yaml
+slug: wnn-res-2000-b3-l96-d128-distmse
+train:
+  d_model: 128
