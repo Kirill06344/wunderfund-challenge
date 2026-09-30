@@ -23,6 +23,9 @@
    ([architecture](results/architecture.md)). Забрать: `kaggle_train.py --config configs/full/reslstm3-d96-distmse.yaml
    --fetch-only --runner-user ripkob --runner-token ~/.kaggle/mx_access_token`. Критерий — рост к B2 по всем трём;
    в C 18.7 мкс int8: вместо B2 (~53 мкс пятёрка) или шестым (~64).
+   Там же с 19:18 — **GRU-96 + distmse на полном train** (`full/gru96-distmse`, ~4 ч): на 2000b четвёртым +0.0022 вне
+   маски ([ensembles](results/ensembles.md)); забирать тем же `--fetch-only` со своим конфигом. B3-d96 + внимание 128
+   (2000b, `uliabzh`) — результат к ~20:30.
 3. **Квота:** uliabzh ~4 ч до субботы, badzhik 0 до субботы 03.10, **ripkob** (новый участник, доступ к датасетам есть) — идёт B3-d96.
    **В субботу** по приоритету: train+valid-версии Md (~2.7 ч) и rGd (~2.5 ч) → W на train+valid — состав
    R/rGd/Md/W стабилен, версии нужны финалу в любом случае (+0.0005 LB по опыту пары). Сид 2 у B2 и rG2 — сняты:
