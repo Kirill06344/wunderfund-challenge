@@ -1,0 +1,5 @@
+note: "R с удвоенным весом посл. крупнотикового инструмента u=0.657 (48% веса метрики, GWP 0.43) — мягкий специалист без переключения в сабмите"
+extends: res1-distmse.yaml
+slug: wnn-res-2000-b1-l96-distmse-cls657x2
+train:
+  seq_weight_file: cls657x2_2000b.npy
