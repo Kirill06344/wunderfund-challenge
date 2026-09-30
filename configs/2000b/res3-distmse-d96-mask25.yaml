@@ -1,0 +1,8 @@
+note: "B3-d96 + мягкий вес строк по прогнозу маски (floor 0.25): на R + distmse нечётные посл. +0.0028 скоримые при +0.0003 вне маски (u=0.657 +0.008) — повтор на сильнейшей модели"
+extends: res3-distmse-d96.yaml
+slug: wnn-res-2000-b3-l96-d96-distmse-mask25
+kaggle:
+  extra_data: [wnn-mask-2000b]
+train:
+  loss_mask: /kaggle/input/wnn-mask-2000b
+  mask_floor: 0.25
