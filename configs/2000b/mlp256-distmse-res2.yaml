@@ -1,0 +1,6 @@
+note: Md + 2 residual FFN-блока (как FFN у R, 64 → 256 → GLU → 64) — глубже без потери обучаемости
+extends: mlp256-distmse.yaml
+slug: wnn-mlp-2000-256-distmse-res2
+train:
+  mlp_res: 2
+  ffn: 256

@@ -1,0 +1,5 @@
+note: Md + EMA 3 — свежая динамика; без спана 8 было −0.004 (скрин для усиления Md в ансамбле)
+extends: mlp256-distmse.yaml
+slug: wnn-mlp-2000-256-distmse-fast
+train:
+  ema_scales: '3,8,28,150,1250'

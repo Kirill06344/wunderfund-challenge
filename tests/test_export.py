@@ -53,7 +53,7 @@ def test_step_graph_matches_torch_and_batchifies(name, tmp_path):
     np.testing.assert_allclose(out[1], expected, rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.parametrize('name', ['lstm-ema', 'mlp', 'mlp-dist'])
+@pytest.mark.parametrize('name', ['lstm-ema', 'mlp', 'mlp-dist', 'mlp-res'])
 def test_step_graph_with_ema_state_matches_torch(name, tmp_path):
     """EMA-состояние — вход/выход шагового графа наравне со скрытыми; батчем такие не гоняют."""
     model = make_model(name)

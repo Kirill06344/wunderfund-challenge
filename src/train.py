@@ -197,7 +197,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--weight-power', type=float, default=1.0,
                         help='вес строки |clip y|^p; 1 — как в метрике, 0 — обычный MSE')
     parser.add_argument('--d-model', type=int, default=64, help='res-*: ширина потока')
-    parser.add_argument('--ffn', type=int, default=256, help='res-*: ширина FFN до GLU')
+    parser.add_argument('--ffn', type=int, default=256, help='res-* и --mlp-res: ширина FFN до GLU')
+    parser.add_argument('--mlp-res', type=int, default=0,
+                        help='mlp: residual FFN-блоков после тела (0 — нет)')
     parser.add_argument('--attn-window', type=int, default=0,
                         help='res-*: внимание по окну последних W шагов после RNN (0 — нет)')
     parser.add_argument('--attn-dim', type=int, default=32, help='res-*: ширина ключей/значений внимания')
@@ -400,6 +402,8 @@ def main(argv=None):
         extra = {'d_model': args.d_model, 'ffn': args.ffn}
         if args.attn_window:
             extra.update(attn_window=args.attn_window, attn_dim=args.attn_dim)
+    if args.arch == 'mlp' and args.mlp_res:
+        extra = {'res_blocks': args.mlp_res, 'ffn': args.ffn}
     if args.arch == 'mamba':
         extra = {'d_model': args.d_model, 'expand': args.mamba_expand, 'state': args.mamba_state}
     a7_values = None

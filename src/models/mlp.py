@@ -17,11 +17,31 @@ import torch
 import torch.nn as nn
 
 from .base import N_TARGETS, DistHead, StackBase
+from .residual import RMSNorm
+
+
+class FFNBlock(nn.Module):
+    """x + down(GLU_SiLU(up(RMSNorm(x)))) — FFN-половина блока R, без RNN."""
+
+    def __init__(self, width: int, ffn: int):
+        super().__init__()
+        if ffn % 2:
+            raise ValueError('ffn делится пополам на значение и гейт')
+        self.norm = RMSNorm(width)
+        self.up = nn.Linear(width, ffn)
+        self.down = nn.Linear(ffn // 2, width)
+
+    def forward(self, x):
+        # Срезы весов вместо chunk — как в ResidualStack, ради свёртки в ORT.
+        z, half = self.norm(x), self.down.in_features
+        value = nn.functional.linear(z, self.up.weight[:half], self.up.bias[:half])
+        gate = nn.functional.linear(z, self.up.weight[half:], self.up.bias[half:])
+        return x + self.down(value * nn.functional.silu(gate))
 
 
 class MLPStack(StackBase):
     def __init__(self, hidden: int = 512, layers: int = 2, ema_scales: tuple = (),
-                 dropout: float = 0.0, dist_bins: int = 0):
+                 dropout: float = 0.0, dist_bins: int = 0, res_blocks: int = 0, ffn: int = 256):
         if not ema_scales:
             raise ValueError('mlp без памяти бессмысленен: задайте --ema-scales')
         super().__init__(standardize=False, ema_scales=ema_scales)
@@ -33,6 +53,8 @@ class MLPStack(StackBase):
             if dropout > 0:
                 body.append(nn.Dropout(dropout))
         self.body = nn.Sequential(*body)
+        # Глубина без потери обучаемости: residual FFN-блоки на выходе тела (--mlp-res).
+        self.blocks = nn.Sequential(*(FFNBlock(widths[-1], ffn) for _ in range(res_blocks)))
         # Распределительная голова (--dist) — та же, что у RecurrentStack; иначе прежний Linear.
         self.reg_head = DistHead(widths[-1], dist_bins) if dist_bins else nn.Linear(widths[-1], N_TARGETS)
         self.register_buffer('in_shift', torch.zeros(self.input_width))
@@ -59,7 +81,7 @@ class MLPStack(StackBase):
 
     def forward_net(self, out, states):
         out = (out - self.in_shift) * self.in_scale
-        return self.reg_head(self.body(out)), []
+        return self.reg_head(self.blocks(self.body(out))), []
 
     def forward(self, features, *states):
         out, trailing = self.prepare_input(features, states)

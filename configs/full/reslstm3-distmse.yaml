@@ -1,0 +1,5 @@
+note: "R с тремя residual-блоками, полный train: пара на LB 30.09 — b3 против R на 2000b +0.0029 (0.6502 / 0.6473)"
+extends: reslstm1-distmse.yaml
+slug: wnn-reslstm3-distmse-full
+train:
+  layers: 3
