@@ -1,0 +1,5 @@
+note: "R с TBPTT 1024 вместо 512 — длина усечения градиента ни разу не менялась с начала проекта"
+extends: res1-distmse.yaml
+slug: wnn-res-2000-b1-l96-distmse-chunk1024
+train:
+  chunk: 1024
