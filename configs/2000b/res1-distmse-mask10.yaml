@@ -1,0 +1,5 @@
+note: "R + мягкий вес по маске, floor 0.1: floor 0.5 +0.0013, 0.25 +0.0028 (нечётные посл., вне маски без потерь), floor 0 у GRU проигрывал — где оптимум"
+extends: res1-distmse-mask25.yaml
+slug: wnn-res-2000-b1-l96-distmse-mask10
+train:
+  mask_floor: 0.1
