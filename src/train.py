@@ -184,6 +184,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--seq-weight-file', default='',
                         help='множитель веса посл. из src/seqweights/<файл> (npy по всем посл. '
                              'features.npy в порядке файла), см. tools/domain_weights.py')
+    parser.add_argument('--init-from', default='',
+                        help='стартовые веса из src/init/<файл> (state_dict той же архитектуры) — дообучение')
     parser.add_argument('--drop-inputs', default='',
                         help='res-*/gru/lstm: не видеть группы колонок через запятую (i1, a) — '
                              'их веса в первом слое нули и не учатся')
@@ -519,6 +521,10 @@ def main(argv=None):
         print(f'стандартизация: {rows} строк, std признаков '
               f'{1 / scale.max():.3f}…{1 / scale.min():.3f}, '
               f'{time.perf_counter() - started_stats:.0f} с', flush=True)
+    if args.init_from:
+        path = Path(__file__).resolve().parent / 'init' / args.init_from
+        model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
+        print(f'старт с весов {path.name}', flush=True)
     if args.drop_inputs:
         dropped = drop_inputs(model, args.drop_inputs)
         print(f'вход без групп {args.drop_inputs}: {len(dropped)} колонок обнулены в первом слое', flush=True)
