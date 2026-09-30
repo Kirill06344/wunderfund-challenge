@@ -1,0 +1,8 @@
+note: "GRU-96 + распределительная голова + wMSE, полный train: на 2000b одна слабее rGd (−0.0035), но четвёртым к B3-d96 + rGd + Md +0.0022 вне маски"
+extends: gru96-seqw.yaml
+slug: wnn-gru96-distmse-full
+kaggle:
+  timeout_minutes: 600
+train:
+  dist: true
+  dist_mse: 1.0
