@@ -100,6 +100,8 @@ class WindowAttention(nn.Module):
             logits = (window * q).sum(-1, keepdim=True) + self.lag_bias.view(1, -1, 1)
             mixed = (torch.softmax(logits, 1) * window).sum(1, keepdim=True)
             return x + nn.functional.linear(mixed, out_weight, self.out.bias), window
+        if not torch.onnx.is_in_onnx_export():
+            return self.banded(x, q, full, out_weight, steps)
         # Позиция окна i ↔ шаг t − (W − 1 − i); в `full` это срез [i + 1, i + 1 + T).
         logits = torch.stack([(full[:, i + 1:i + 1 + steps] * q).sum(-1)
                               for i in range(self.window)], -1) + self.lag_bias
@@ -107,6 +109,24 @@ class WindowAttention(nn.Module):
         mixed = weights[..., :1] * full[:, 1:1 + steps]
         for i in range(1, self.window):
             mixed = mixed + weights[..., i:i + 1] * full[:, i + 1:i + 1 + steps]
+        return (x + nn.functional.linear(mixed, out_weight, self.out.bias),
+                full[:, full.shape[1] - self.window:])
+
+
+    def banded(self, x, q, full, out_weight, steps):
+        """Тот же T > 1 двумя матмулами по ленте вместо цикла по W позициям — для обучения.
+
+        Шаг t видит в `full` индексы j = t + 1 … t + W (позиция окна j − t − 1); остальные логиты —
+        −inf. Считается T × (W + T) логитов вместо T × W, но это два больших матмула вместо 2·W
+        поэлементных проходов (на GPU цикл стоил ×9 к обучению B3). В граф не попадает: экспорт
+        идёт циклом (ось T динамическая, лента T × (W + T) на 20 000 шагов не влезла бы в память).
+        """
+        logits = torch.matmul(q, full.transpose(1, 2))
+        j = torch.arange(full.shape[1], device=x.device)
+        lag = j.view(1, -1) - torch.arange(steps, device=x.device).view(-1, 1) - 1
+        inside = (lag >= 0) & (lag < self.window)
+        bias = self.lag_bias[lag.clamp(0, self.window - 1)].masked_fill(~inside, float('-inf'))
+        mixed = torch.matmul(torch.softmax(logits + bias, -1), full)
         return (x + nn.functional.linear(mixed, out_weight, self.out.bias),
                 full[:, full.shape[1] - self.window:])
 
