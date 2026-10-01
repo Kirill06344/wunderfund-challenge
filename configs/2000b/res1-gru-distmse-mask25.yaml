@@ -1,0 +1,8 @@
+note: "res1-gru-distmse + мягкий вес по маске 0.25: у R маска +0.0026…+0.0028 на valid (нечётные, два сида) и +0.0029 на LB парой — проверка на остальных участниках пятёрки. Оценка — нечётные посл. valid"
+extends: res1-gru-distmse.yaml
+slug: wnn-res-2000-b1-g96-distmse-mask25
+kaggle:
+  extra_data: [wnn-mask-2000b]
+train:
+  loss_mask: /kaggle/input/wnn-mask-2000b
+  mask_floor: 0.25
