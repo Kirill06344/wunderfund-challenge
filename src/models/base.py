@@ -97,16 +97,36 @@ class DistHead(nn.Module):
         super().__init__()
         self.heads = nn.ModuleList(nn.Linear(hidden, bins) for _ in range(N_TARGETS))
         self.register_buffer('values', torch.zeros(bins))
+        # tilted (`--dist-loss tilted`): голова учит сразу взвешенное распределение q ∝ |v|·π — CE с весом
+        # строки |y| по ненулевым корзинам, — и прогноз — просто Σq·v. Флаг лежит в state_dict, поэтому
+        # экспорт, собирающий модель по чекпойнту, его не теряет.
+        self.tilted = False
+        self.register_buffer('tilted_flag', torch.zeros(()))
         self.last_logits = None
 
     def set_values(self, values) -> None:
         with torch.no_grad():
             self.values.copy_(torch.as_tensor(values, dtype=torch.float32))
 
+    def set_tilted(self, tilted: bool) -> None:
+        self.tilted = bool(tilted)
+        self.tilted_flag.fill_(float(tilted))
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        key = prefix + 'tilted_flag'
+        state_dict.setdefault(key, torch.zeros(()))   # чекпойнты до 02.10 — обычная голова
+        self.tilted = bool(state_dict[key])
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
     def forward(self, out):
         logits = [head(out) for head in self.heads]
         if self.training:
             self.last_logits = logits
+        if self.tilted:
+            keep = self.values != 0
+            values = self.values[keep].unsqueeze(-1)
+            return torch.cat([torch.matmul(torch.softmax(logit[..., keep], -1), values)
+                              for logit in logits], -1)
         weight = self.values.abs().unsqueeze(-1)            # (V, 1): |v|
         moment = (self.values.abs() * self.values).unsqueeze(-1)   # (V, 1): |v|·v
         preds = []
@@ -126,19 +146,21 @@ class FusedDistHead(nn.Module):
     Σπ·|v|·v / Σπ·|v| = Σ softmax(l + log|v|)·v по корзинам с v ≠ 0: вес |v| уходит в смещение
     логитов, нулевая корзина выпадает (её вклад в обе суммы — ноль). 7 узлов вместо 13, формы
     динамические (Reshape запёк бы размер батча). Отличие от DistHead — только отсутствие
-    ε = 1e-6 в знаменателе. Только для экспорта.
+    ε = 1e-6 в знаменателе. У tilted-головы log|v| не добавляется: она уже выдаёт q ∝ |v|·π.
+    Только для экспорта.
     """
 
     def __init__(self, head: DistHead):
         super().__init__()
         keep = head.values != 0
         values = head.values[keep]
+        shift = torch.zeros_like(values) if head.tilted else values.abs().log()
         self.heads = nn.ModuleList()
         for h in head.heads:
             lin = nn.Linear(h.in_features, int(keep.sum()))
             with torch.no_grad():
                 lin.weight.copy_(h.weight[keep])
-                lin.bias.copy_(h.bias[keep] + values.abs().log())
+                lin.bias.copy_(h.bias[keep] + shift)
             self.heads.append(lin)
         self.register_buffer('values', values.clone().unsqueeze(-1))
 

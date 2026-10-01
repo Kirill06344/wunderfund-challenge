@@ -59,3 +59,37 @@ def test_ordinal_nll_matches_threshold_bce_and_prefers_near_misses():
     sharp[0, 1] = 0.0
     near, far = ordinal_nll(sharp, torch.tensor([2])), ordinal_nll(sharp, torch.tensor([4]))
     assert near < far
+
+
+def test_tilted_head_decodes_plain_mean_over_nonzero_bins():
+    """tilted: прогноз — Σq·v по ненулевым корзинам; свёрнутая голова и чекпойнт сохраняют это."""
+    from src.models.base import FusedDistHead
+    torch.manual_seed(2)
+    values = torch.tensor([-2.0, -0.6569, 0.0, 0.4685, 2.0])
+    head = DistHead(3, len(values)).eval()
+    head.set_values(values)
+    head.set_tilted(True)
+    out = torch.randn(4, 7, 3)
+    keep = values != 0
+    with torch.no_grad():
+        pred = head(out)
+        for j, lin in enumerate(head.heads):
+            q = torch.softmax(lin(out)[..., keep], -1)
+            np.testing.assert_allclose(pred[..., j].numpy(), (q * values[keep]).sum(-1).numpy(),
+                                       rtol=1e-5, atol=1e-6)
+        np.testing.assert_allclose(FusedDistHead(head)(out).numpy(), pred.numpy(), rtol=1e-5, atol=1e-6)
+    fresh = DistHead(3, len(values))
+    fresh.load_state_dict(head.state_dict())
+    assert fresh.tilted
+
+
+def test_checkpoint_without_tilted_flag_loads_as_plain_head():
+    """Чекпойнты до 02.10 без tilted_flag грузятся как обычная голова, декодирование прежнее."""
+    torch.manual_seed(3)
+    head = DistHead(3, 5)
+    head.set_values(torch.tensor([-2.0, -0.6569, 0.0, 0.4685, 2.0]))
+    state = {k: v for k, v in head.state_dict().items() if k != 'tilted_flag'}
+    fresh = DistHead(3, 5)
+    fresh.set_tilted(True)
+    fresh.load_state_dict(state)
+    assert not fresh.tilted and float(fresh.tilted_flag) == 0.0

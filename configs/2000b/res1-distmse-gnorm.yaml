@@ -1,0 +1,5 @@
+note: "R + хвост + постоянный знаменатель лосса (ревью 01.10): Σw своего чанка уравнивает тихие и бурные куски, метрика — нет. Пара — res1-distmse-tail"
+extends: res1-distmse-tail.yaml
+slug: wnn-res-2000-b1-l96-distmse-gnorm
+train:
+  loss_norm: global

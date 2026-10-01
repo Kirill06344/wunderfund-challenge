@@ -26,7 +26,10 @@ def ordinal_nll(logits, target_idx):
     return -(above * log_gt + (1 - above) * log_le).sum(-1)
 
 
-def weighted_mse(prediction, target, weight):
+def weighted_mse(prediction, target, weight, norm: float | None = None):
+    """Σw(p − y)² / Σw по чанку, либо / norm — постоянный знаменатель (`--loss-norm global`)."""
+    if norm is not None:
+        return (weight * (prediction - target) ** 2).sum() / norm
     total = weight.sum()
     if total <= 0:
         return prediction.sum() * 0.0

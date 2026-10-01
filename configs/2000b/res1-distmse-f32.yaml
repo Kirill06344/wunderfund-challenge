@@ -1,0 +1,5 @@
+note: "R на той же подвыборке 2000b (сид 2, те же row groups и отложка) во float32: float16 теряет 5% изменений признаков (a5 32%, a6 19%, объёмы 6–15%), а valid и сервер подают float32. Пара — R 2000b"
+extends: res1-distmse.yaml
+slug: wnn-res-2000-b1-l96-distmse-f32
+kaggle:
+  data_slug: wnn-subset-2000b-f32

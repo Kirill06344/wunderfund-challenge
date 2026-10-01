@@ -232,9 +232,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--dist', action='store_true',
                         help='распределительная голова: вероятности 63 дискретных значений таргета, '
                              'кросс-энтропия по всем строкам, прогноз Σπ|v|v/Σπ|v| (только gru/lstm/milstm)')
-    parser.add_argument('--dist-loss', choices=('ce', 'ordinal'), default='ce',
-                        help='--dist: кросс-энтропия по корзинам или порядковый лосс (V − 1 порогов «y > v»); '
-                             'голова и инференс те же')
+    parser.add_argument('--dist-loss', choices=('ce', 'ordinal', 'tilted'), default='ce',
+                        help='--dist: кросс-энтропия по корзинам, порядковый лосс (V − 1 порогов «y > v») или '
+                             'tilted — CE с весом строки |y| по ненулевым корзинам: голова учит сразу q ∝ |v|·π '
+                             'и декодирует Σq·v (тот же оптимум взвешенного Пирсона, другая мера обучения)')
+    parser.add_argument('--tail-merge', action='store_true',
+                        help='короткий хвост посл. (20 000 = 39·512 + 32) — в предыдущий чанк, а не отдельным '
+                             'шагом оптимизатора: иначе каждая его строка весит в чанк/32 = 16 раз больше')
+    parser.add_argument('--loss-norm', choices=('chunk', 'global'), default='chunk',
+                        help='знаменатель лосса: сумма весов своего чанка (как было) или постоянный — средний '
+                             'по train для полного чанка; тогда вес строки не зависит от соседей по чанку')
     parser.add_argument('--dist-mse', type=float, default=0.0,
                         help='--dist: добавить weighted MSE на декодированный прогноз с этим весом')
     parser.add_argument('--heads', type=int, default=1,
@@ -472,6 +479,13 @@ def main(argv=None):
         model.reg_head.set_values(torch.from_numpy(dist_values).to(device))
         values = torch.from_numpy(dist_values).to(device)
         dist_mids = (values[1:] + values[:-1]) / 2   # метка — ближайшее значение словаря
+        if args.dist_loss == 'tilted':
+            model.reg_head.set_tilted(True)
+            # Номер корзины среди ненулевых: tilted-голова нулевую корзину не видит (у y = 0 вес 0).
+            nonzero = values != 0
+            nonzero_rank = (torch.cumsum(nonzero.long(), 0) - 1).clamp_min(0)
+    elif args.dist_loss == 'tilted':
+        raise SystemExit('--dist-loss tilted — только с --dist')
     if args.num_embed:
         lo, inv, rows = embedding_stats(train_x, model.embed_kind, model.embed_stat_rows,
                                         args.stats_stride)
@@ -568,7 +582,32 @@ def main(argv=None):
                                   weight_decay=args.weight_decay,
                                   betas=(args.beta1, args.beta2))
     batches_per_epoch = max(1, int(np.ceil(len(train_x) / args.batch)))
-    chunks_per_batch = int(np.ceil(train_x.shape[1] / args.chunk))
+    # Границы чанков TBPTT — одни на все посл. (длина у всех одна). Без --tail-merge последний чанк —
+    # остаток 20 000 − 39·512 = 32 строки со своим шагом оптимизатора и своей нормировкой лосса.
+    bounds = list(range(0, train_x.shape[1], args.chunk)) + [train_x.shape[1]]
+    if args.tail_merge and len(bounds) > 2 and bounds[-1] - bounds[-2] < args.chunk:
+        del bounds[-2]
+    chunk_bounds = list(zip(bounds[:-1], bounds[1:]))
+    chunks_per_batch = len(chunk_bounds)
+    loss_norm = None
+    if args.loss_norm == 'global':
+        # Знаменатель чанка Σw зависит от того, насколько бурный этот кусок у этих 32 посл.: тихие куски
+        # получают тот же шаг, что бурные. Постоянный знаменатель — средний Σw полного чанка по train — даёт
+        # каждой строке один вес, как в глобальной метрике; средний масштаб шага тот же.
+        if (args.loss != 'wmse' or train_m is not None or train_t is not None or args.weight_power != 1.0
+                or args.heads > 1 or args.window or horizons or feature_horizons or args.gcorr_weight > 0):
+            raise SystemExit('--loss-norm global собран только для wmse/distmse без маски, учителя, aux, '
+                             'окон и нескольких голов')
+        pick = np.arange(0, len(train_y), max(1, len(train_y) // 512))
+        sw = np.ones(len(pick)) if seq_weight is None else np.asarray(seq_weight, dtype=np.float64)[pick]
+        absy = np.abs(np.clip(np.asarray(train_y[pick, WARMUP:], dtype=np.float32), -METRIC_CLIP, METRIC_CLIP))
+        row_w = (absy.mean(1) * sw[:, None]).mean(0)          # (2,): E[|y|·вес посл.] на строку
+        rows = args.batch * args.chunk
+        loss_norm = {'wmse': float(row_w.sum()) * rows,        # weighted_mse суммирует оба таргета
+                     'ce': [float(sw.mean()) * rows] * 2,
+                     'tilted': [float(w) * rows for w in row_w]}
+        print(f'--loss-norm global: E[|y|·w] на строку {row_w[0]:.4f} / {row_w[1]:.4f}, средний вес посл. '
+              f'{sw.mean():.3f} (по {len(pick)} посл.), чанков на батч {chunks_per_batch}', flush=True)
     if args.window:
         if (train_t is not None or train_m is not None or horizons or feature_horizons
                 or noise_rng_needed(args) or args.gcorr_weight > 0 or args.ema > 0
@@ -657,14 +696,14 @@ def main(argv=None):
             if level_rng is not None:  # один сдвиг на посл. — на все её чанки
                 level = level_sigma * torch.randn((x.shape[0], 1, x.shape[2]), generator=level_rng,
                                                   device=device, dtype=torch.float32)
-            for at in range(0, x.shape[1], args.chunk):
-                piece = x[:, at:at + args.chunk].to(device)
+            for at, end in chunk_bounds:
+                piece = x[:, at:end].to(device)
                 if level is not None:
                     piece = piece + level
                 if noise_rng is not None:
                     piece = piece + noise_sigma * torch.randn(
                         piece.shape, generator=noise_rng, device=device, dtype=piece.dtype)
-                label = torch.clamp(y[:, at:at + args.chunk].to(device), -METRIC_CLIP, METRIC_CLIP)
+                label = torch.clamp(y[:, at:end].to(device), -METRIC_CLIP, METRIC_CLIP)
                 # Вес — от настоящего таргета: метрика взвешивает по нему, а
                 # учитель лишь сглаживает цель внутри этих весов.
                 weight = label.abs()
@@ -674,10 +713,10 @@ def main(argv=None):
                     weight = weight.pow(args.weight_power)
                 if t is not None:
                     label = (args.teacher_mix * label
-                             + (1 - args.teacher_mix) * t[:, at:at + args.chunk].to(device))
+                             + (1 - args.teacher_mix) * t[:, at:end].to(device))
                 if m is not None:
                     weight = weight * (args.mask_floor + (1 - args.mask_floor)
-                                       * m[:, at:at + args.chunk].to(device).unsqueeze(-1))
+                                       * m[:, at:end].to(device).unsqueeze(-1))
                 if at < WARMUP:  # warm-up не скорится — и не учим на нём
                     weight[:, :WARMUP - at] = 0.0
                 if batch_weight is not None:
@@ -688,7 +727,8 @@ def main(argv=None):
                         loss = weighted_corr_loss(prediction, label, weight,
                                                   args.scale_cap, args.scale_penalty)
                     else:
-                        loss = weighted_mse(prediction, label, weight)
+                        loss = weighted_mse(prediction, label, weight,
+                                            None if loss_norm is None else loss_norm['wmse'])
                         if args.heads > 1:  # каждая голова — на свой лосс, не на среднее
                             loss = torch.stack([weighted_mse(p, label, weight)
                                                 for p in model.reg_head.last_heads]).mean()
@@ -700,22 +740,30 @@ def main(argv=None):
                                 rows[:, :WARMUP - at] = 0.0
                             if batch_weight is not None:
                                 rows = rows * batch_weight
+                            if args.dist_loss == 'tilted':
+                                rows = rows * label.abs()   # q ∝ |v|·π: вес строки |y|, нули не учат
                             target_idx = torch.bucketize(label.contiguous(), dist_mids)
                             ce = 0.0
                             for j, logit in enumerate(model.reg_head.last_logits):
                                 if args.dist_loss == 'ordinal':
                                     per_row = ordinal_nll(logit.reshape(-1, logit.shape[-1]).float(),
                                                           target_idx[..., j].reshape(-1))
+                                elif args.dist_loss == 'tilted':
+                                    per_row = torch.nn.functional.cross_entropy(
+                                        logit[..., nonzero].reshape(-1, int(nonzero.sum())).float(),
+                                        nonzero_rank[target_idx[..., j]].reshape(-1), reduction='none')
                                 else:
                                     per_row = torch.nn.functional.cross_entropy(
                                         logit.reshape(-1, logit.shape[-1]).float(),
                                         target_idx[..., j].reshape(-1), reduction='none')
-                                ce = ce + (per_row * rows[..., j].reshape(-1)).sum() / rows[..., j].sum().clamp_min(1e-9)
+                                norm = (rows[..., j].sum().clamp_min(1e-9) if loss_norm is None
+                                        else loss_norm['tilted' if args.dist_loss == 'tilted' else 'ce'][j])
+                                ce = ce + (per_row * rows[..., j].reshape(-1)).sum() / norm
                             loss = ce / len(model.reg_head.last_logits) + args.dist_mse * loss
                     if gcorr is not None:
                         loss = loss + args.gcorr_weight * gcorr(prediction, label, weight)
                     if horizons:
-                        aux_label = torch.clamp(y_aux[:, at:at + args.chunk].to(device),
+                        aux_label = torch.clamp(y_aux[:, at:end].to(device),
                                                 -METRIC_CLIP, METRIC_CLIP)
                         aux_weight = aux_label.abs()
                         if at < WARMUP:
@@ -726,7 +774,7 @@ def main(argv=None):
                             model.last_aux, aux_label, aux_weight)
                     if feature_horizons:
                         loss = loss + args.aux_weight * future_delta_loss(
-                            model.last_aux, x, at, args.chunk, feature_horizons,
+                            model.last_aux, x, at, end - at, feature_horizons,
                             delta_scale, batch_weight, device)
                 optimizer.zero_grad(set_to_none=True)
                 scaler.scale(loss).backward()

@@ -46,7 +46,7 @@ def git_commit() -> str:
         return 'unknown'
 
 
-def build(source: Path, out: Path, sequences: int, seed: int) -> dict:
+def build(source: Path, out: Path, sequences: int, seed: int, feature_dtype=FEATURE_DTYPE) -> dict:
     parquet = pq.ParquetFile(source)
     expected = ['seq_ix', 'step_in_seq', 'need_prediction', *FEATURE_COLUMNS, *TARGET_COLUMNS]
     # valid.parquet отличается колонкой is_scored — для обучения на train + valid
@@ -63,7 +63,7 @@ def build(source: Path, out: Path, sequences: int, seed: int) -> dict:
 
     out.mkdir(parents=True, exist_ok=True)
     features = np.lib.format.open_memmap(
-        out / 'features.npy', mode='w+', dtype=FEATURE_DTYPE,
+        out / 'features.npy', mode='w+', dtype=feature_dtype,
         shape=(sequences, SEQUENCE_LENGTH, len(FEATURE_COLUMNS)))
     targets = np.lib.format.open_memmap(
         out / 'targets.npy', mode='w+', dtype=TARGET_DTYPE,
@@ -80,7 +80,7 @@ def build(source: Path, out: Path, sequences: int, seed: int) -> dict:
         label = np.column_stack([table[c].to_numpy() for c in TARGET_COLUMNS]).astype(TARGET_DTYPE)
         if not np.isfinite(label).all():
             raise ValueError(f'нефинитные таргеты в row group {group}')
-        features[slot] = block.astype(FEATURE_DTYPE)
+        features[slot] = block.astype(feature_dtype)
         targets[slot] = label
         seq_ids.append(seq)
         if (slot + 1) % 25 == 0 or slot + 1 == sequences:
@@ -102,7 +102,7 @@ def build(source: Path, out: Path, sequences: int, seed: int) -> dict:
         'seq_ix': [int(s) for s in seq_ids],
         'feature_columns': FEATURE_COLUMNS,
         'target_columns': list(TARGET_COLUMNS),
-        'features': {'file': 'features.npy', 'dtype': str(np.dtype(FEATURE_DTYPE)),
+        'features': {'file': 'features.npy', 'dtype': str(np.dtype(feature_dtype)),
                      'shape': list(features.shape)},
         'targets': {'file': 'targets.npy', 'dtype': str(np.dtype(TARGET_DTYPE)),
                     'shape': list(targets.shape)},
@@ -114,7 +114,7 @@ def build(source: Path, out: Path, sequences: int, seed: int) -> dict:
     return manifest
 
 
-def verify(source: Path, out: Path, manifest: dict, samples: int = 5) -> None:
+def verify(source: Path, out: Path, manifest: dict, samples: int = 5, feature_dtype=FEATURE_DTYPE) -> None:
     """Сверка записанного с исходным parquet на нескольких случайных слотах."""
     parquet = pq.ParquetFile(source)
     features = np.load(out / 'features.npy', mmap_mode='r')
@@ -132,12 +132,12 @@ def verify(source: Path, out: Path, manifest: dict, samples: int = 5) -> None:
         if not np.array_equal(np.asarray(targets[slot]), label):
             raise ValueError(f'слот {slot}: таргеты записаны неточно')
         difference = np.abs(np.asarray(features[slot], dtype=np.float32) - block)
-        expected = np.abs(block.astype(FEATURE_DTYPE).astype(np.float32) - block)
+        expected = np.abs(block.astype(feature_dtype).astype(np.float32) - block)
         if not np.array_equal(difference, expected):
             raise ValueError(f'слот {slot}: признаки отличаются не только округлением')
         worst = max(worst, float((difference / np.maximum(block.std(0), 1e-12)).max()))
     print(f'сверка с parquet на {len(slots)} слотах: таргеты побитово, '
-          f'признаки — только округление f16 (худшее {worst:.4f} std)')
+          f'признаки — только округление до {np.dtype(feature_dtype).name} (худшее {worst:.4f} std)')
 
 
 def main():
@@ -146,12 +146,15 @@ def main():
     parser.add_argument('--out', default=None, help='по умолчанию data/subset_<N>')
     parser.add_argument('--sequences', type=int, default=200)
     parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--feature-dtype', choices=('float16', 'float32'), default='float16',
+                        help='float16 теряет 5% изменений признаков (a5 32%, a6 19%, объёмы 6–15%), float32 — вдвое больше')
     args = parser.parse_args()
+    dtype = np.dtype(args.feature_dtype)
 
     source = Path(args.source)
     out = Path(args.out) if args.out else ROOT / 'data' / f'subset_{args.sequences}'
-    manifest = build(source, out, args.sequences, args.seed)
-    verify(source, out, manifest)
+    manifest = build(source, out, args.sequences, args.seed, dtype)
+    verify(source, out, manifest, feature_dtype=dtype)
     size = sum(f.stat().st_size for f in out.iterdir())
     print(f'\n{out}: {size / 2**20:.0f} МБ, заливка ~{size / 10.8e6 / 60:.1f} мин при 10.8 МБ/с')
     for name in sorted(p.name for p in out.iterdir()):

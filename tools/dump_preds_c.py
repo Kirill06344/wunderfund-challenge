@@ -40,10 +40,12 @@ def _engine(candidate: str):
 
 
 def run_group(job):
-    candidate, group = job
+    candidate, group, f16_input = job
     engine = _engine(candidate)
     pf = pq.ParquetFile(ROOT / 'datasets/valid.parquet')
     _, features, _, mask, need = read_sequence(pf, group)
+    if f16_input:  # вход как в обучении: подвыборки train хранятся во float16
+        features = features.astype(np.float16).astype(np.float32)
     engine.reset()
     preds = np.empty((len(features), 2), np.float32)
     for i, row in enumerate(features):
@@ -56,12 +58,15 @@ def main():
     ap.add_argument('candidate')
     ap.add_argument('--name', default='')
     ap.add_argument('--workers', type=int, default=4)
+    ap.add_argument('--f16-input', action='store_true',
+                    help='округлить вход до float16, как в подвыборках train (проверка расхождения train/инференс)')
     a = ap.parse_args()
     name = a.name or Path(a.candidate).name
     meta = np.load(OUT / 'meta.npz')
     groups = range(pq.ParquetFile(ROOT / 'datasets/valid.parquet').num_row_groups)
     with Pool(a.workers) as pool:
-        parts = dict(pool.imap_unordered(run_group, [(a.candidate, g) for g in groups], chunksize=4))
+        parts = dict(pool.imap_unordered(run_group, [(a.candidate, g, a.f16_input) for g in groups],
+                                         chunksize=4))
     preds = np.concatenate([parts[g] for g in groups])
     if len(preds) != len(meta['y']):
         raise SystemExit(f'строк {len(preds)} против {len(meta["y"])} в meta.npz')

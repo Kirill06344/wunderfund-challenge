@@ -1,0 +1,6 @@
+note: "B3-d96 сид 3 + SWA + хвост в предыдущий чанк + постоянный знаменатель лосса (ревью 01.10). Пара — reslstm3-d96-distmse-s3-swa (тот же сид и порядок батчей)"
+extends: reslstm3-d96-distmse-s3-swa.yaml
+slug: wnn-reslstm3-d96-distmse-s3-swa-fix-full
+train:
+  tail_merge: true
+  loss_norm: global
