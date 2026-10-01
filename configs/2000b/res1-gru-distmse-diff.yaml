@@ -1,0 +1,5 @@
+note: "rGd + поток на входе [x_t, x_t − x_{t−1}] (вход 224): у одноблочного R поток +0.0010…+0.0023 на двух сидах, у B3-d96 ноль. Решает, ставить ли поток rGd на полном train. Пара — rGd 2000b"
+extends: res1-gru-distmse.yaml
+slug: wnn-res-2000-b1-g96-distmse-diff
+train:
+  diff_input: true
