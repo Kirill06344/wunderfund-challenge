@@ -60,6 +60,15 @@ def _head(head, parts: list, quant: bool) -> int:
     return int(fused.values.numel())
 
 
+def _attention(attn, parts: list, quant: bool) -> None:
+    """WindowAttention в порядке `attention` из cstep.c: норма, смещения по лагу, запрос (масштаб
+    dim^−½ вшит), [ключ; значение] одной матрицей, выход."""
+    parts += [_np(attn.norm.weight), _np(attn.lag_bias)]
+    parts += lin(attn.query.weight * attn.scale, attn.query.bias * attn.scale, quant)
+    parts += lin(torch.cat([attn.key.weight, attn.value.weight]), torch.cat([attn.key.bias, attn.value.bias]), quant)
+    parts += lin(attn.out.weight, attn.out.bias, quant)
+
+
 def _rnn(rnn, lstm: bool, parts: list, quant: bool) -> None:
     if rnn.num_layers != 1:
         raise ValueError('C-шаг: по одной ячейке на слой')
@@ -73,19 +82,22 @@ def member_arrays(model, quant: bool = False) -> tuple[list[int], list[np.ndarra
     """(план без смещения, массивы в порядке чтения)."""
     parts: list[np.ndarray] = []
     if isinstance(model, ResidualStack):
-        if model.attn is not None or model.ema_scales or model.standardize or model.num_embed:
-            raise ValueError('C-шаг: residual без внимания, EMA-входа и стандартизации')
+        if model.ema_scales or model.standardize or model.num_embed:
+            raise ValueError('C-шаг: residual без EMA-входа и стандартизации')
         kind = TYPES[model.cell]
         parts += lin(model.inp.weight, model.inp.bias, quant)
-        for block in model.blocks:
+        for i, block in enumerate(model.blocks):
             parts.append(_np(block.norm1.weight))
             _rnn(block.rnn, kind == 1, parts, quant)
             parts += lin(block.proj.weight, block.proj.bias, quant)
+            if model.attn is not None:
+                _attention(model.attn[i], parts, quant)
             parts.append(_np(block.norm2.weight))
             parts += lin(block.up.weight, block.up.bias, quant) + lin(block.down.weight, block.down.bias, quant)
         v = _head(model.reg_head, parts, quant)
+        window, dim = (model.attn_window, model.attn_dim) if model.attn is not None else (0, 0)
         plan = [kind, model.inp.in_features, model.inp.out_features, model.hidden,
-                model.blocks[0].up.out_features, v, len(model.blocks), 0, 0, 0]
+                model.blocks[0].up.out_features, v, len(model.blocks), window, dim, 0]
     elif isinstance(model, RecurrentStack):
         if (model.ema_scales or model.standardize or model.num_embed or model.side is not None
                 or model.cell not in TYPES):

@@ -5,7 +5,8 @@
 
    Участники (раскладку весов пишет src/cexport.py, порядок чтения здесь — тот же):
      1 — residual LSTM, 2 — residual GRU (src/models/residual.py): вход → d, L блоков
-         [x += proj(RNN(norm1 x)); x += down(value · silu(gate)), (value, gate) = up(norm2 x)] → голова;
+         [x += proj(RNN(norm1 x)); (x += внимание по окну); x += down(value · silu(gate)),
+          (value, gate) = up(norm2 x)] → голова;
      3 — MLP на [x, отклонения от EMA] (src/models/mlp.py): нормировка → Linear+ReLU × 2 → голова;
      4 — обычный стек LSTM, 5 — GRU (src/models/recurrent.py): L слоёв → голова по h последнего.
    Голова — свёрнутая распределительная (FusedDistHead): по таргету softmax(W z + b)·values.
@@ -174,11 +175,14 @@ static const float *lin(const float *p, const float *x, float *y, int out, int i
     return b + out;
 }
 
+/* w1, w2 — у MLP ширины слоёв, у residual — окно и размерность внимания (0 — без внимания).
+   t — шагов с начала посл.: по нему кольцо окна внимания знает, где текущий слот. */
 typedef struct {
     int type, in, d, h, ffn, v, layers, w1, w2, nscale, q;
     const float *w;
     float *s;
     float blend;
+    long t;
 } Member;
 
 static Member M[MAXM];
@@ -186,13 +190,19 @@ static int NM;
 static float *STATE;
 static long NSTATE;
 
-static int state_size(const Member *m) {
+static int rnn_state_size(const Member *m) {
     if (m->type == 1 || m->type == 4) return m->layers * 2 * m->h;
-    if (m->type == 2 || m->type == 5) return m->layers * m->h;
+    return m->layers * m->h;
+}
+
+static int state_size(const Member *m) {
+    if (m->type == 1 || m->type == 2) return rnn_state_size(m) + m->layers * m->w1 * 2 * m->w2;
+    if (m->type == 4 || m->type == 5) return rnn_state_size(m);
     return 112 * m->nscale;
 }
 
-/* plan: NM, затем по PLAN целых на участника: type in d h ffn v layers w1 w2 nscale w_off (в float) q. */
+/* plan: NM, затем по PLAN целых на участника: type in d h ffn v layers w1 w2 nscale w_off (в float) q.
+   У residual w1, w2 — окно и размерность внимания (0, 0 — без него). */
 int cinit(const int *plan, const float *weights, const float *blend, float *state) {
     NM = plan[0];
     if (NM < 1 || NM > MAXM) return -1;
@@ -206,16 +216,20 @@ int cinit(const int *plan, const float *weights, const float *blend, float *stat
         m->q = p[11];
         m->s = state + off;
         m->blend = blend[i];
+        m->t = 0;
         off += state_size(m);
         if (m->d + m->h > SCR / 2 || m->in + m->h > SCR / 2 || m->h * 4 > SCR || m->ffn > SCR || m->w1 > SCR || m->v > SCR
-            || 112 * (1 + m->nscale) > SCR)
+            || 112 * (1 + m->nscale) > SCR || 4 * m->w2 > SCR)
             return -2;
     }
     STATE = state; NSTATE = off;
     return (int)off;
 }
 
-void creset(void) { memset(STATE, 0, sizeof(float) * NSTATE); }
+void creset(void) {
+    memset(STATE, 0, sizeof(float) * NSTATE);
+    for (int i = 0; i < NM; i++) M[i].t = 0;
+}
 
 static void rmsnorm(const float *x, const float *g, float *y, int n) {
     float s = 0.f;
@@ -273,18 +287,67 @@ static const float *rnn_layer(int lstm, const float *p, const float *xin, int n,
     return p;
 }
 
+/* Внимание по окну W последних шагов (WindowAttention в src/models/residual.py): x += out(Σ π_i v_i),
+   π = softmax(k_i·q + lag_i), позиция окна i: 0 — старейший шаг, W − 1 — текущий.
+   Окно — кольцо на W слотов: текущий шаг пишется в слот cur = t mod W поверх старейшего, позиция i ↔
+   слот cur + 1 + i. Ключи лежат по измерениям, K[j·W + слот], — логиты всех слотов считаются векторно
+   по окну без горизонтальных сумм; значения — по слотам, V[слот·dim + j]. Нулевое кольцо в начале
+   посл. — те же нулевые пары, что в torch: логит = lag, вклад ноль. Масштаб dim^−½ вшит в запрос.
+   Буферы: z — ≥ d, q — ≥ 4·dim, lg — ≥ W. */
+static const float *attention(const float *p, float *x, int d, int W, int dim, float *ring, long t,
+                              float *z, float *q, float *lg) {
+    float *K = ring, *V = ring + (long)W * dim;
+    rmsnorm(x, p, z, d); p += d;
+    const float *lag = p; p += W;
+    p = lin(p, z, q, dim, d);
+    float *kv = q + dim, *mixed = q + 3 * dim;
+    p = lin(p, z, kv, 2 * dim, d);
+    const int cur = (int)(t % W), older = W - 1 - cur;   /* слотов после cur — позиции 0 … older − 1 */
+    for (int j = 0; j < dim; j++) K[(long)j * W + cur] = kv[j];
+    memcpy(V + (long)cur * dim, kv + dim, sizeof(float) * dim);
+    memcpy(lg + cur + 1, lag, sizeof(float) * older);
+    memcpy(lg, lag + older, sizeof(float) * (cur + 1));
+    for (int j = 0; j < dim; j++) {
+        const float *kj = K + (long)j * W;
+        const v8 qj = bc(q[j]);
+        int s = 0;
+        for (; s + 8 <= W; s += 8) st(lg + s, ld(lg + s) + ld(kj + s) * qj);
+        for (; s < W; s++) lg[s] += kj[s] * q[j];
+    }
+    float m = lg[0];
+    for (int s = 1; s < W; s++) if (lg[s] > m) m = lg[s];
+    int s = 0;
+    for (; s + 8 <= W; s += 8) st(lg + s, vexp(ld(lg + s) - bc(m)));
+    for (; s < W; s++) lg[s] = sexp(lg[s] - m);
+    float den = 0.f;
+    for (s = 0; s < W; s++) den += lg[s];
+    const float inv = 1.f / den;
+    for (int j = 0; j < dim; j++) mixed[j] = 0.f;
+    for (s = 0; s < W; s++) {
+        const float *v = V + (long)s * dim, w = lg[s] * inv;
+        for (int j = 0; j < dim; j++) mixed[j] += w * v[j];
+    }
+    p = lin(p, mixed, z, d, dim);
+    for (int j = 0; j < d; j++) x[j] += z[j];
+    return p;
+}
+
 static void step_res(const Member *m, const float *x, float *out) {
     float xs[SCR / 4], zh[SCR / 2], g[SCR], t[SCR];
-    const int d = m->d, h = m->h, lstm = m->type == 1;
+    const int d = m->d, h = m->h, lstm = m->type == 1, W = m->w1, dim = m->w2;
     const float *p = m->w;
     p = lin(p, x, xs, d, m->in);
-    float *s = m->s;
+    float *s = m->s, *ring = m->s + rnn_state_size(m);
     for (int l = 0; l < m->layers; l++) {
         rmsnorm(xs, p, zh, d); p += d;
         p = rnn_layer(lstm, p, zh, d, h, s, zh, g, t);
         p = lin(p, s, t, d, h);
         s += lstm ? 2 * h : h;
         for (int i = 0; i < d; i++) xs[i] += t[i];
+        if (W) {
+            p = attention(p, xs, d, W, dim, ring, m->t, zh, t, g);
+            ring += (long)W * 2 * dim;
+        }
         rmsnorm(xs, p, zh, d); p += d;
         const int half = m->ffn / 2;
         p = lin(p, zh, g, m->ffn, d);
@@ -335,17 +398,18 @@ static void step_mlp(const Member *m, const float *x, float *out) {
     head(p, b, m->w2, m->v, out, a);
 }
 
-static void run(const Member *m, const float *x, float *out) {
+static void run(Member *m, const float *x, float *out) {
     QMODE = m->q;
     if (m->type == 3) step_mlp(m, x, out);
     else if (m->type >= 4) step_plain(m, x, out);
     else step_res(m, x, out);
+    m->t++;
 }
 
 void cstep(const float *x, float *out) {
     float acc0 = 0.f, acc1 = 0.f, o[2];
     for (int i = 0; i < NM; i++) {
-        const Member *m = &M[i];
+        Member *m = &M[i];
         run(m, x, o);
         acc0 += m->blend * o[0];
         acc1 += m->blend * o[1];
@@ -356,6 +420,5 @@ void cstep(const float *x, float *out) {
 
 /* Один участник отдельно — для тестов эквивалентности. */
 void cstep_member(int i, const float *x, float *out) {
-    const Member *m = &M[i];
-    run(m, x, out);
+    run(&M[i], x, out);
 }
