@@ -1,0 +1,8 @@
+note: "reslstm1-distmse на полном train + мягкий вес строк по маске 0.25 (разметка всего train предсказателем v1 — чётные посл. valid): на 2000b у R +0.0026…+0.0028 (нечётные, два сида), на LB парой +0.0029"
+extends: reslstm1-distmse.yaml
+slug: wnn-reslstm1-distmse-full-mask25
+kaggle:
+  extra_data: [wnn-mask-10607b]
+train:
+  loss_mask: /kaggle/input/wnn-mask-10607b
+  mask_floor: 0.25
