@@ -1,0 +1,5 @@
+note: "R + маска 0.25 + сдвиг уровней 0.2 std: сдвиг отдельно дал LB +0.0012 (на пороге) — проверка поверх маски, пара к lbp-mask25 (0.6502)"
+extends: res1-distmse-mask25.yaml
+slug: wnn-res-2000-b1-l96-distmse-mask25-lshift
+train:
+  level_shift: 0.2
