@@ -38,6 +38,8 @@ SMALL = {
     'mlp': dict(arch='mlp', hidden=16, layers=2, ema_scales=(4.0, 16.0)),
     'mlp-dist': dict(arch='mlp', hidden=16, layers=2, ema_scales=(4.0, 16.0), dist_bins=5),
     'mlp-res': dict(arch='mlp', hidden=16, layers=2, ema_scales=(4.0, 16.0), dist_bins=5, res_blocks=2, ffn=8),
+    'mlp-vol': dict(arch='mlp', hidden=16, layers=2, ema_scales=(4.0, 16.0), vol_scales=(8.0, 32.0),
+                    dist_bins=5),
 }
 
 

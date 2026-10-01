@@ -37,8 +37,8 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
     if side_mlp or heads > 1 or (dist_bins and not arch.startswith('res-') and arch != 'mlp'):
         raise ValueError(f'{arch}: --side-mlp и --heads есть только у gru/lstm/milstm, --dist — ещё у res-* и mlp')
     if arch == 'mlp':
-        if standardize or head_hidden or num_embed or a7_embed or set(extra) - {'res_blocks', 'ffn'}:
-            raise ValueError('mlp: только --hidden, --layers, --ema-scales, --dropout, --mlp-res, --ffn')
+        if standardize or head_hidden or num_embed or a7_embed or set(extra) - {'res_blocks', 'ffn', 'vol_scales'}:
+            raise ValueError('mlp: только --hidden, --layers, --ema-scales, --vol-scales, --dropout, --mlp-res, --ffn')
         return MLPStack(hidden=hidden, layers=layers, ema_scales=ema_scales, dropout=dropout,
                         dist_bins=dist_bins, **extra)
     if arch in ('res-lstm', 'res-gru'):

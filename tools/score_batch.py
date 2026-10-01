@@ -157,7 +157,7 @@ def make_session(model_bytes: bytes, threads: int) -> ort.InferenceSession:
 
 
 def read_ema_scales(onnx_path: Path, width: int):
-    """Шкалы EMA для расширенного входа — из `*.meta.json` рядом с графом.
+    """Шкалы EMA и EMA-волатильности для расширенного входа — из `*.meta.json` рядом с графом.
 
     Сами коэффициенты вшиты в шаговый граф константами, в батчевом их нет,
     поэтому трейнер кладёт их отдельным файлом (`export_batch_onnx`).
@@ -166,10 +166,12 @@ def read_ema_scales(onnx_path: Path, width: int):
     if not meta_path.exists():
         raise ValueError(f'граф ждёт {width} признаков вместо {N_FEATURES}, '
                          f'но рядом нет {meta_path.name} со шкалами EMA')
-    scales = [float(s) for s in json.loads(meta_path.read_text())['ema_scales']]
-    if N_FEATURES * (1 + len(scales)) != width:
-        raise ValueError(f'{meta_path.name}: {len(scales)} шкал не дают вход {width}')
-    return scales
+    meta = json.loads(meta_path.read_text())
+    scales = [float(s) for s in meta['ema_scales']]
+    vol = [float(s) for s in meta.get('vol_scales', [])]
+    if N_FEATURES * (1 + len(scales) + len(vol)) != width:
+        raise ValueError(f'{meta_path.name}: {len(scales)} + {len(vol)} шкал не дают вход {width}')
+    return scales, vol
 
 
 class BatchRunner:
@@ -205,10 +207,12 @@ class BatchRunner:
         self.width = int(feature_inputs[0].shape[-1])
         self.ema_scales = ()
         if self.width != N_FEATURES:
-            self.ema_scales = read_ema_scales(onnx_path, self.width)
+            self.ema_scales, self.vol_scales = read_ema_scales(onnx_path, self.width)
             # Порядок операций тот же, что в графе: dev = (x − ema)·keep,
             # ema' = x − dev. Побитово то же самое, что считает шаговый граф.
             self.ema_keep = np.array([1.0 - 1.0 / s for s in self.ema_scales],
+                                     dtype=np.float32).reshape(1, -1, 1)
+            self.vol_keep = np.array([1.0 - 1.0 / s for s in self.vol_scales],
                                      dtype=np.float32).reshape(1, -1, 1)
         # Остальные входы — начальные скрытые состояния [num_directions, batch, hidden].
         self.hidden_specs = [(i.name, int(i.shape[0]), int(i.shape[2]))
@@ -221,17 +225,23 @@ class BatchRunner:
         self.prediction_name = prediction_outputs[0].name
 
     def augment(self, features: np.ndarray) -> np.ndarray:
-        """(B, T, 112) -> (B, T, 112 + 112·шкал): сырые признаки и отклонения."""
+        """(B, T, 112) -> (B, T, 112·(1 + шкал + шкал волатильности)): сырые признаки,
+        отклонения и EMA модуля отклонения первой шкалы — порядок операций как в графе."""
         batch, steps, _ = features.shape
-        scales = len(self.ema_scales)
-        wide = np.empty((batch, steps, 1 + scales, N_FEATURES), dtype=np.float32)
+        scales, vols = len(self.ema_scales), len(self.vol_scales)
+        wide = np.empty((batch, steps, 1 + scales + vols, N_FEATURES), dtype=np.float32)
         wide[:, :, 0] = features
         ema = np.zeros((batch, scales, N_FEATURES), dtype=np.float32)
+        vol = np.zeros((batch, vols, N_FEATURES), dtype=np.float32)
         for step in range(steps):
             row = features[:, step:step + 1]
             deviation = (row - ema) * self.ema_keep
             ema = row - deviation
-            wide[:, step, 1:] = deviation
+            wide[:, step, 1:1 + scales] = deviation
+            if vols:
+                size = np.abs(deviation[:, :1])
+                vol = size - (size - vol) * self.vol_keep
+                wide[:, step, 1 + scales:] = vol
         return wide.reshape(batch, steps, -1)
 
     def run_lockstep(self, features: np.ndarray) -> np.ndarray:

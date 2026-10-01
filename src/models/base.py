@@ -150,9 +150,14 @@ class StackBase(nn.Module):
     """Входной конвейер плюс контракт состояний. Сама сеть — в наследнике."""
 
     def __init__(self, standardize: bool = False, ema_scales: tuple = (),
-                 num_embed: str = '', a7_embed: int = 0):
+                 num_embed: str = '', a7_embed: int = 0, vol_scales: tuple = ()):
         super().__init__()
         self.ema_scales = tuple(float(s) for s in ema_scales)
+        # EMA-волатильность (`--vol-scales`): EMA от |x − EMA| самой короткой шкалы, по 112 на
+        # шкалу — режим посл. без уровня признака. Живёт в том же состоянии `ema` после EMA-шкал.
+        self.vol_scales = tuple(float(s) for s in vol_scales)
+        if self.vol_scales and (not self.ema_scales or self.ema_scales[0] != min(self.ema_scales)):
+            raise ValueError('--vol-scales: нужна --ema-scales, самая короткая шкала — первой')
         # Эмбеддинг чисел: к 112 сырым признакам добавляется нелинейное
         # преобразование каждой колонки по отдельности. `pleK` — кусочно-линейное
         # кодирование по K квантильным бинам колонки (без параметров: первый слой
@@ -200,6 +205,9 @@ class StackBase(nn.Module):
         # пять узлов на весь препроцессинг, а не по четыре на шкалу.
         keep = torch.tensor([1.0 - 1.0 / s for s in self.ema_scales], dtype=torch.float32)
         self.register_buffer('ema_keep', keep.repeat_interleave(N_FEATURES).view(1, 1, -1))
+        if self.vol_scales:
+            vkeep = torch.tensor([1.0 - 1.0 / s for s in self.vol_scales], dtype=torch.float32)
+            self.register_buffer('vol_keep', vkeep.repeat_interleave(N_FEATURES).view(1, 1, -1))
         # Голова вспомогательных горизонтов. Её нет при сборке: она навешивается
         # после `__init__` (`attach_aux`), поэтому веса ствола при том же сиде
         # выбираются из RNG ровно так же, как в контрольном прогоне, и
@@ -225,7 +233,8 @@ class StackBase(nn.Module):
 
     @property
     def input_width(self) -> int:
-        return N_FEATURES * (1 + len(self.ema_scales)) + self.embed_width + self.a7_embed
+        return (N_FEATURES * (1 + len(self.ema_scales) + len(self.vol_scales))
+                + self.embed_width + self.a7_embed)
 
     def build_embeddings(self, a7_count: int = 0) -> None:
         """Параметры эмбеддингов — после всех модулей сети (см. `__init__`)."""
@@ -285,7 +294,29 @@ class StackBase(nn.Module):
 
     @property
     def ema_width(self) -> int:
-        return N_FEATURES * len(self.ema_scales)
+        return N_FEATURES * (len(self.ema_scales) + len(self.vol_scales))
+
+    @staticmethod
+    def ema_run(signal, state, keep):
+        """EMA сигнала (B, T, W) от состояния (B, 1, W): (значения после обновления, хвост).
+
+        При T = 1 — `dev = (x − ema)·keep`, `ema' = x − dev` (тот же порядок операций, что в
+        numpy-скорере); при T > 1 — скан Хиллиса–Стила, см. `augment`.
+        """
+        steps = signal.shape[1]
+        if steps == 1:
+            running = signal - (signal - state) * keep
+            return running, running
+        running = (1.0 - keep) * signal
+        span = 1
+        while span < steps:
+            running = torch.cat([running[:, :span],
+                                 running[:, span:] + keep.pow(span) * running[:, :steps - span]], 1)
+            span *= 2
+        decay = torch.arange(1, steps + 1, device=signal.device,
+                             dtype=signal.dtype).view(1, steps, 1)
+        running = running + state * keep.pow(decay)
+        return running, running[:, -1:]
 
     def augment(self, features, ema):
         """Вход 112 → 448: сырые признаки плюс отклонения от EMA трёх горизонтов.
@@ -305,22 +336,20 @@ class StackBase(nn.Module):
         keep = self.ema_keep
         wide = torch.cat([features] * len(self.ema_scales), -1)
         steps = features.shape[1]
+        level = ema[..., :wide.shape[-1]] if self.vol_scales else ema
         if steps == 1:
-            deviation = (wide - ema) * keep
+            deviation = (wide - level) * keep
             outgoing = wide - deviation
         else:
-            running = (1.0 - keep) * wide
-            span = 1
-            while span < steps:
-                running = torch.cat([running[:, :span],
-                                     running[:, span:] + keep.pow(span) * running[:, :steps - span]], 1)
-                span *= 2
-            decay = torch.arange(1, steps + 1, device=features.device,
-                                 dtype=features.dtype).view(1, steps, 1)
-            running = running + ema * keep.pow(decay)
+            running, outgoing = self.ema_run(wide, level, keep)
             deviation = wide - running
-            outgoing = running[:, -1:]
-        return torch.cat([features, deviation], -1), outgoing
+        if not self.vol_scales:
+            return torch.cat([features, deviation], -1), outgoing
+        # Волатильность — EMA модуля отклонения самой короткой шкалы, после её обновления.
+        size = torch.abs(deviation[..., :N_FEATURES])
+        vol, vol_out = self.ema_run(torch.cat([size] * len(self.vol_scales), -1),
+                                    ema[..., wide.shape[-1]:], self.vol_keep)
+        return torch.cat([features, deviation, vol], -1), torch.cat([outgoing, vol_out], -1)
 
     def prepare_input(self, features, states):
         """Стандартизация и расширение входа. Возвращает (вход, хвост состояний).

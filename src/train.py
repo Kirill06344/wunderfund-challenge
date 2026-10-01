@@ -170,6 +170,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--ema-scales', default='',
                         help='горизонты EMA через запятую, напр. 16,128,1024; '
                              'вход графа растёт до 112*(1+число шкал)')
+    parser.add_argument('--vol-scales', default='',
+                        help='mlp: горизонты EMA-волатильности (EMA от |x − EMA| первой шкалы '
+                             '--ema-scales), +112 входов на шкалу')
     parser.add_argument('--aux-horizons', default='',
                         help='через запятую: учить заодно предсказывать y[t+k], '
                              'головы в граф не попадают')
@@ -410,6 +413,11 @@ def main(argv=None):
             extra.update(attn_window=args.attn_window, attn_dim=args.attn_dim)
     if args.arch == 'mlp' and args.mlp_res:
         extra = {'res_blocks': args.mlp_res, 'ffn': args.ffn}
+    vol_scales = tuple(float(s) for s in args.vol_scales.replace(',', ' ').split())
+    if vol_scales:
+        if args.arch != 'mlp':
+            raise SystemExit('--vol-scales есть только у mlp')
+        extra['vol_scales'] = vol_scales
     if args.arch == 'mamba':
         extra = {'d_model': args.d_model, 'expand': args.mamba_expand, 'state': args.mamba_state}
     a7_values = None
@@ -462,7 +470,8 @@ def main(argv=None):
     scan_gap = None
     if ema_scales:
         scan_gap = check_ema_scan(model, device)
-        print(f'отклонения от EMA на горизонтах {list(ema_scales)}: вход графа '
+        print(f'отклонения от EMA на горизонтах {list(ema_scales)}'
+              + (f', EMA-волатильность {list(vol_scales)}' if vol_scales else '') + ': вход графа '
               f'{N_FEATURES + model.ema_width}, скан сходится с циклом до {scan_gap:.1e}',
               flush=True)
     if hasattr(model, 'set_input_stats'):
@@ -755,7 +764,7 @@ def main(argv=None):
         'best_epoch': best_epoch, 'best_holdout_gwp': best_score,
         'last_holdout_gwp': history[-1]['holdout_gwp'] if history else None,
         'ema_holdout_gwp': ema_score, 'feature_stats': stats,
-        'ema_scales': list(ema_scales), 'ema_scan_gap': scan_gap,
+        'ema_scales': list(ema_scales), 'vol_scales': list(vol_scales), 'ema_scan_gap': scan_gap,
         'seq_weight': None if seq_weight is None else {
             'feature': A6_NAME, 'index': A6_INDEX,
             'low': args.seq_weight_low, 'high': args.seq_weight_high,

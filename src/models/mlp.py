@@ -41,10 +41,11 @@ class FFNBlock(nn.Module):
 
 class MLPStack(StackBase):
     def __init__(self, hidden: int = 512, layers: int = 2, ema_scales: tuple = (),
-                 dropout: float = 0.0, dist_bins: int = 0, res_blocks: int = 0, ffn: int = 256):
+                 dropout: float = 0.0, dist_bins: int = 0, res_blocks: int = 0, ffn: int = 256,
+                 vol_scales: tuple = ()):
         if not ema_scales:
             raise ValueError('mlp без памяти бессмысленен: задайте --ema-scales')
-        super().__init__(standardize=False, ema_scales=ema_scales)
+        super().__init__(standardize=False, ema_scales=ema_scales, vol_scales=vol_scales)
         self.dropout = dropout
         widths = [self.input_width] + [max(8, hidden // 4 ** i) for i in range(layers)]
         body = []

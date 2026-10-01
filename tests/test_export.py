@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from conftest import ROOT, make_model
-from src.export import export_onnx, export_tcn_batch_onnx
+from src.export import check_ema_scan, export_batch_onnx, export_onnx, export_tcn_batch_onnx
 
 sys.path.insert(0, str(ROOT / 'tools'))
 from score_batch import BatchRunner, batchify  # noqa: E402
@@ -53,7 +53,7 @@ def test_step_graph_matches_torch_and_batchifies(name, tmp_path):
     np.testing.assert_allclose(out[1], expected, rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.parametrize('name', ['lstm-ema', 'mlp', 'mlp-dist', 'mlp-res'])
+@pytest.mark.parametrize('name', ['lstm-ema', 'mlp', 'mlp-dist', 'mlp-res', 'mlp-vol'])
 def test_step_graph_with_ema_state_matches_torch(name, tmp_path):
     """EMA-состояние — вход/выход шагового графа наравне со скрытыми; батчем такие не гоняют."""
     model = make_model(name)
@@ -73,6 +73,24 @@ def test_step_graph_with_ema_state_matches_torch(name, tmp_path):
         rows.append(out[0][0, 0])
         states = out[1:]
     np.testing.assert_allclose(np.stack(rows), expected, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize('name', ['mlp', 'mlp-vol'])
+def test_batch_graph_with_numpy_augment_matches_torch(name, tmp_path):
+    """Батчевый граф MLP берёт расширенный вход снаружи: numpy-augment скорера (EMA-отклонения
+    и EMA-волатильность) обязан совпасть с тем, что модель считает сама; скан — с циклом."""
+    model = make_model(name)
+    assert check_ema_scan(model, torch.device('cpu')) < 1e-4
+    path = tmp_path / 'model_batch.onnx'
+    export_batch_onnx(model, path, torch.device('cpu'))
+    model.eval()
+    torch.manual_seed(7)
+    x = torch.randn(2, 60, 112) * 1.5 + 0.5
+    with torch.no_grad():
+        expected = model(x, *model.zero_state(2, 'cpu'))[0].numpy()
+    runner = BatchRunner(path, threads=1)
+    assert runner.width == model.input_width
+    np.testing.assert_allclose(runner.run(x.numpy()), expected, rtol=1e-4, atol=1e-5)
 
 
 @pytest.mark.parametrize('name', ['res-lstm-attn', 'res-gru-attn-dist', 'tcn'])

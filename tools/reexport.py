@@ -36,6 +36,8 @@ def rebuild(args: dict, state: dict):
         extra = {'res_blocks': args['mlp_res'], 'ffn': args['ffn']}
     if args['arch'] == 'mamba':
         extra = {'d_model': args['d_model'], 'expand': args['mamba_expand'], 'state': args['mamba_state']}
+    if args.get('vol_scales'):
+        extra['vol_scales'] = tuple(float(s) for s in str(args['vol_scales']).replace(',', ' ').split())
     if args.get('dist'):
         extra['dist_bins'] = int(state['reg_head.values'].numel())
     ema_scales = tuple(float(s) for s in str(args.get('ema_scales', '')).replace(',', ' ').split())

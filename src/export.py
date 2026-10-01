@@ -179,7 +179,8 @@ def export_batch_onnx(model, path: Path, device):
         dynamo=False,
     )
     path.with_suffix('.meta.json').write_text(json.dumps({
-        'ema_scales': list(folded.ema_scales), 'n_features': N_FEATURES,
+        'ema_scales': list(folded.ema_scales), 'vol_scales': list(folded.vol_scales),
+        'n_features': N_FEATURES,
     }, indent=2))
     model.train()
 

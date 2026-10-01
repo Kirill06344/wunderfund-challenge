@@ -96,8 +96,8 @@ def member_arrays(model, quant: bool = False) -> tuple[list[int], list[np.ndarra
         plan = [3 + TYPES[model.cell], model.input_width, 0, model.hidden, 0, v, len(model.cells), 0, 0, 0]
     elif isinstance(model, MLPStack):
         linears = [m for m in model.body if isinstance(m, torch.nn.Linear)]
-        if len(linears) != 2 or model.dropout or len(model.blocks):
-            raise ValueError('C-шаг: MLP из двух слоёв без residual-блоков')
+        if len(linears) != 2 or model.dropout or len(model.blocks) or model.vol_scales:
+            raise ValueError('C-шаг: MLP из двух слоёв без residual-блоков и EMA-волатильности')
         keep = model.ema_keep.view(len(model.ema_scales), -1)[:, 0]
         parts += [_np(keep), _np(model.in_shift), _np(model.in_scale)]
         for layer in linears:

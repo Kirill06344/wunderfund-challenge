@@ -1,0 +1,5 @@
+note: "Md + EMA-волатильность 150/1250 (EMA от |x − EMA₈|, +224 входа): режим посл. без уровня признака — у класса u=0.657 (48% веса метрики) GWP 0.435. Пара — wnn-mlp-2000-256-distmse"
+extends: mlp256-distmse.yaml
+slug: wnn-mlp-2000-256-distmse-vol
+train:
+  vol_scales: '150,1250'
