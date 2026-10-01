@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -90,10 +91,28 @@ def run(*args: str, check: bool = True, token: str | None = None) -> str:
 ACTIVE = ROOT / 'runs' / '.kaggle' / 'active'
 
 
+def worker_status(output: str) -> str | None:
+    """Статус ядра из ответа `kernels status` (`queued`, `running`, `complete`, `error`, `cancel_…`).
+
+    None — статуса в ответе нет: сетевой сбой (02.10 `NameResolutionError` выдали за падение ядра) или нет доступа."""
+    match = re.search(r'\bhas status [\"\'](?:KernelWorkerStatus\.)?([A-Za-z_]+)[\"\']', output)
+    return match.group(1).lower() if match else None
+
+
+def finished(status: str | None) -> bool:
+    return status in ('complete', 'error') or (status or '').startswith('cancel')
+
+
+def kernel_gone(output: str) -> bool:
+    """Ядра нет или оно не видно этому аккаунту — Kaggle отвечает одинаково (`Permission 'kernels.get' was denied`)."""
+    return bool(re.search(r'Cannot access kernel|\b404\b|not found', output, re.IGNORECASE))
+
+
 def queued_kernels(token: str | None, digest: str) -> list[str]:
     """Наши ядра в очереди, ждущие другой версии кода, чем `digest`.
 
-    Завершённые и пропавшие из реестра вычищаются.
+    Завершённые и пропавшие вычищаются; без ответа (сеть) запись сохраняется и бережёт ядро от чужого кода.
+    Статус спрашивается токеном аккаунта, запустившего ядро (третье поле записи): чужой аккаунт ядро не видит.
 
     Ядро читает код из датасета в момент старта, а не отправки: новая версия,
     залитая, пока другое ядро ждёт в очереди, достанется ему, и проверка хэша
@@ -101,13 +120,14 @@ def queued_kernels(token: str | None, digest: str) -> list[str]:
     """
     waiting = []
     for entry in sorted(ACTIVE.glob('*')) if ACTIVE.exists() else []:
-        kernel, expects = (entry.read_text().split() + [''])[:2]
-        status = run('kernels', 'status', kernel, check=False, token=token).lower()
-        if 'queued' in status:
-            if expects != digest:
-                waiting.append(kernel)
-        elif 'running' not in status:
+        kernel, expects, owner = (entry.read_text().split() + ['', ''])[:3]
+        output = run('kernels', 'status', kernel, check=False,
+                     token=token if not owner else None if owner == '-' else owner)
+        status = worker_status(output)
+        if finished(status) or (status is None and kernel_gone(output)):
             entry.unlink()
+        elif status in ('queued', None) and expects != digest:
+            waiting.append(kernel)
     return waiting
 
 
@@ -239,10 +259,10 @@ def wait(kernel: str, poll: int, timeout_minutes: int, token: str | None,
         if status != last:
             print(f'[{time.strftime("%H:%M:%S")}] {status}', flush=True)
             last = status
-        lowered = status.lower()
-        if 'complete' in lowered or 'error' in lowered or 'cancel' in lowered:
+        lowered = worker_status(status)
+        if finished(lowered):
             return status
-        if 'queued' in lowered:
+        if lowered == 'queued':
             queued_since = queued_since or time.time()
             if (requeue and requeue_minutes and retries < 2
                     and time.time() - queued_since > requeue_minutes * 60):
@@ -251,7 +271,7 @@ def wait(kernel: str, poll: int, timeout_minutes: int, token: str | None,
                       f'удаляю и отправляю заново (попытка {retries})', flush=True)
                 requeue()
                 queued_since, last = None, ''
-        else:
+        elif lowered is not None:
             queued_since = None
         time.sleep(poll)
     raise SystemExit(f'ядро не завершилось за {timeout_minutes} мин: {last}')
@@ -377,11 +397,11 @@ def main():
 
         push()
         ACTIVE.mkdir(parents=True, exist_ok=True)
-        (ACTIVE / args.slug).write_text(f'{kernel} {digest}')
+        (ACTIVE / args.slug).write_text(f'{kernel} {digest} {token or "-"}')
         status = wait(kernel, args.poll, args.timeout_minutes, token,
                       requeue=requeue, requeue_minutes=args.requeue_minutes)
         (ACTIVE / args.slug).unlink(missing_ok=True)
-        if 'error' in status.lower():
+        if worker_status(status) == 'error':
             print(run('kernels', 'output', kernel, '-p', str(out), check=False, token=token))
             raise SystemExit(f'ядро упало: {status}')
 
