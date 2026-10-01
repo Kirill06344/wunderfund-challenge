@@ -174,6 +174,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help='res-*: к 112 признакам строки — их приращения x_t − x_{t−1} (поток по колонкам)')
     parser.add_argument('--vol-only', action='store_true',
                         help='res-*: к сырым признакам — только EMA-волатильность (--vol-scales), без отклонений')
+    parser.add_argument('--raw-scale', action='store_true',
+                        help='res-* с --vol-only: сырые колонки без нормировки (как у базы), волатильность — '
+                             'центрирована и в масштабе std своей колонки')
     parser.add_argument('--vol-scales', default='',
                         help='mlp: горизонты EMA-волатильности (EMA от |x − EMA| первой шкалы '
                              '--ema-scales), +112 входов на шкалу')
@@ -433,6 +436,8 @@ def main(argv=None):
         extra['vol_scales'] = vol_scales
         if args.vol_only:
             extra['vol_only'] = True
+    if args.raw_scale and not (args.arch.startswith('res-') and args.vol_only):
+        raise SystemExit('--raw-scale: только у res-* с --vol-only')
     if args.arch == 'mamba':
         extra = {'d_model': args.d_model, 'expand': args.mamba_expand, 'state': args.mamba_state}
     a7_values = None
@@ -492,6 +497,12 @@ def main(argv=None):
     if hasattr(model, 'set_input_stats') and model.ema_scales:
         started_stats = time.perf_counter()
         mean, scale, rows = augmented_statistics(model, train_x, args.stats_stride)
+        if args.raw_scale:
+            # Одна переменная за раз: сырые 112 — как у базы R, без нормировки (нормировка всего входа при том же
+            # lr — это рост шага, 23.09); новые колонки волатильности — в масштабе std своей сырой колонки.
+            raw_std = 1 / scale[:N_FEATURES]
+            mean[:N_FEATURES], scale[:N_FEATURES] = 0.0, 1.0
+            scale[N_FEATURES:] *= np.tile(raw_std, len(vol_scales))
         model.set_input_stats(torch.from_numpy(mean).to(device), torch.from_numpy(scale).to(device))
         print(f'нормировка входа mlp: {rows} строк, std {1 / scale.max():.4f}…'
               f'{1 / scale.min():.4f}, {time.perf_counter() - started_stats:.0f} с', flush=True)
