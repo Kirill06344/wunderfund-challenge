@@ -1,0 +1,5 @@
+note: "R + SWA (среднее весов каждые 50 шагов с 75% хода): на полном B3-d96 сид 3 +0.0015 / вне маски +0.003. Перед SWA во всех полных прогонах — проверка на одноблочной LSTM. Пара — model_last того же прогона"
+extends: res1-distmse.yaml
+slug: wnn-res-2000-b1-l96-distmse-swa
+train:
+  swa_start: 0.75

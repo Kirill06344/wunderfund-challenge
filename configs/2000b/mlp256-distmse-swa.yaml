@@ -1,0 +1,5 @@
+note: "Md + SWA (среднее весов каждые 50 шагов с 75% хода): перед SWA во всех полных прогонах — проверка на MLP. Пара — model_last того же прогона"
+extends: mlp256-distmse.yaml
+slug: wnn-mlp-2000-256-distmse-swa
+train:
+  swa_start: 0.75
