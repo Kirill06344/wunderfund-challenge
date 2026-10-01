@@ -32,6 +32,7 @@ from score_batch import read_sequence  # noqa: E402
 
 TICKS = np.array([0.1254, 0.2413, 0.4685, 0.6569])
 OUT = ROOT / 'runs' / 'probe'
+SAVE_H = False   # --save-h: моменты идут парой с выходом ствола (для tools/readout_fit.py)
 
 
 def load(spec: str):
@@ -81,7 +82,7 @@ def moments(model, groups, pf, allowed) -> list[np.ndarray]:
                 out[:, j, 1] = (prob * values.abs()).sum(-1).numpy()
                 out[:, j, 2] = (prob * keep * values.abs() * values).sum(-1).numpy()
                 out[:, j, 3] = (prob * keep * values.abs()).sum(-1).numpy()
-        result.append(out)
+        result.append(out if not SAVE_H else (out, h.numpy().astype(np.float16)))
     return result
 
 
@@ -95,7 +96,11 @@ def main():
     ap.add_argument('members', nargs='+', help='ИМЯ=слаг[:чекпойнт]')
     ap.add_argument('--every', type=int, default=1, help='каждая k-я посл. valid (1 — все)')
     ap.add_argument('--batch', type=int, default=16, help='посл. за один проход сети')
+    ap.add_argument('--save-h', action='store_true',
+                    help='сохранить выход ствола по строкам выгрузки в runs/probe/<имя>-h.npy (float16)')
     a = ap.parse_args()
+    global SAVE_H
+    SAVE_H = a.save_h
     torch.set_num_threads(int(os.environ['OMP_NUM_THREADS']))
     OUT.mkdir(parents=True, exist_ok=True)
     meta = np.load(PREDS / 'meta.npz')
@@ -110,17 +115,24 @@ def main():
     for spec in a.members:
         name, _, run = spec.partition('=')
         cache = OUT / f'{name}-{run.replace(":", "__")}-e{a.every}.npz'
-        if cache.exists():
+        hfile = OUT / f'{name}-{run.replace(":", "__")}-e{a.every}-h.npy'
+        if cache.exists() and (not a.save_h or hfile.exists()):
             results[name] = np.load(cache)['m']
             continue
         model = load(run)
         allowed = allowed_bins(model.reg_head.values.numpy())
-        parts = []
+        parts, hs = [], []
         for i in range(0, len(groups), a.batch):
-            parts += moments(model, groups[i:i + a.batch], pf, allowed)
+            chunk = moments(model, groups[i:i + a.batch], pf, allowed)
+            if a.save_h:
+                hs += [c[1] for c in chunk]
+                chunk = [c[0] for c in chunk]
+            parts += chunk
             if i // a.batch % 10 == 0:
                 print(f'{name}: {i + a.batch}/{len(groups)} посл.', flush=True)
         results[name] = np.concatenate(parts)
+        if a.save_h:
+            np.save(hfile, np.concatenate(hs))
         np.savez(cache, m=results[name])
         print(f'{name}: {len(groups)} посл. готово', flush=True)
     y_clip = np.clip(y, -2, 2)
