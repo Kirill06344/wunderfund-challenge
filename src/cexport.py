@@ -108,15 +108,17 @@ def member_arrays(model, quant: bool = False) -> tuple[list[int], list[np.ndarra
         plan = [3 + TYPES[model.cell], model.input_width, 0, model.hidden, 0, v, len(model.cells), 0, 0, 0]
     elif isinstance(model, MLPStack):
         linears = [m for m in model.body if isinstance(m, torch.nn.Linear)]
-        if len(linears) != 2 or model.dropout or len(model.blocks) or model.vol_scales:
-            raise ValueError('C-шаг: MLP из двух слоёв без residual-блоков и EMA-волатильности')
+        if len(linears) != 2 or model.dropout or len(model.blocks):
+            raise ValueError('C-шаг: MLP из двух слоёв без residual-блоков')
         keep = model.ema_keep.view(len(model.ema_scales), -1)[:, 0]
-        parts += [_np(keep), _np(model.in_shift), _np(model.in_scale)]
+        vol = model.vol_keep.view(len(model.vol_scales), -1)[:, 0] if model.vol_scales else np.zeros(0, np.float32)
+        parts += [_np(keep), _np(vol), _np(model.in_shift), _np(model.in_scale)]
         for layer in linears:
             parts += lin(layer.weight, layer.bias, quant)
         v = _head(model.reg_head, parts, quant)
-        plan = [3, model.input_width, 0, 0, 0, v, 0, linears[0].out_features, linears[1].out_features,
-                len(model.ema_scales)]
+        # У MLP поле d пустое — в нём число шкал волатильности (cstep.c, Member.nvol).
+        plan = [3, model.input_width, len(model.vol_scales), 0, 0, v, 0, linears[0].out_features,
+                linears[1].out_features, len(model.ema_scales)]
     else:
         raise ValueError(f'C-шаг не знает {type(model).__name__}')
     return plan, parts

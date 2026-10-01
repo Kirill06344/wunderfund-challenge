@@ -7,7 +7,8 @@
      1 — residual LSTM, 2 — residual GRU (src/models/residual.py): вход → d, L блоков
          [x += proj(RNN(norm1 x)); (x += внимание по окну); x += down(value · silu(gate)),
           (value, gate) = up(norm2 x)] → голова;
-     3 — MLP на [x, отклонения от EMA] (src/models/mlp.py): нормировка → Linear+ReLU × 2 → голова;
+     3 — MLP на [x, отклонения от EMA, EMA-волатильность] (src/models/mlp.py): нормировка → Linear+ReLU × 2
+         → голова;
      4 — обычный стек LSTM, 5 — GRU (src/models/recurrent.py): L слоёв → голова по h последнего.
    Голова — свёрнутая распределительная (FusedDistHead): по таргету softmax(W z + b)·values.
 
@@ -176,9 +177,10 @@ static const float *lin(const float *p, const float *x, float *y, int out, int i
 }
 
 /* w1, w2 — у MLP ширины слоёв, у residual — окно и размерность внимания (0 — без внимания).
+   nvol — у MLP число шкал EMA-волатильности (в плане — на месте d, у MLP иначе пустом).
    t — шагов с начала посл.: по нему кольцо окна внимания знает, где текущий слот. */
 typedef struct {
-    int type, in, d, h, ffn, v, layers, w1, w2, nscale, q;
+    int type, in, d, h, ffn, v, layers, w1, w2, nscale, nvol, q;
     const float *w;
     float *s;
     float blend;
@@ -198,11 +200,11 @@ static int rnn_state_size(const Member *m) {
 static int state_size(const Member *m) {
     if (m->type == 1 || m->type == 2) return rnn_state_size(m) + m->layers * m->w1 * 2 * m->w2;
     if (m->type == 4 || m->type == 5) return rnn_state_size(m);
-    return 112 * m->nscale;
+    return 112 * (m->nscale + m->nvol);
 }
 
 /* plan: NM, затем по PLAN целых на участника: type in d h ffn v layers w1 w2 nscale w_off (в float) q.
-   У residual w1, w2 — окно и размерность внимания (0, 0 — без него). */
+   У residual w1, w2 — окно и размерность внимания (0, 0 — без него); у MLP d — число шкал волатильности. */
 int cinit(const int *plan, const float *weights, const float *blend, float *state) {
     NM = plan[0];
     if (NM < 1 || NM > MAXM) return -1;
@@ -212,6 +214,7 @@ int cinit(const int *plan, const float *weights, const float *blend, float *stat
         Member *m = &M[i];
         m->type = p[0]; m->in = p[1]; m->d = p[2]; m->h = p[3]; m->ffn = p[4]; m->v = p[5];
         m->layers = p[6]; m->w1 = p[7]; m->w2 = p[8]; m->nscale = p[9];
+        m->nvol = m->type == 3 ? m->d : 0;
         m->w = weights + p[10];
         m->q = p[11];
         m->s = state + off;
@@ -219,7 +222,7 @@ int cinit(const int *plan, const float *weights, const float *blend, float *stat
         m->t = 0;
         off += state_size(m);
         if (m->d + m->h > SCR / 2 || m->in + m->h > SCR / 2 || m->h * 4 > SCR || m->ffn > SCR || m->w1 > SCR || m->v > SCR
-            || 112 * (1 + m->nscale) > SCR || 4 * m->w2 > SCR)
+            || 112 * (1 + m->nscale + m->nvol) > SCR || 4 * m->w2 > SCR)
             return -2;
     }
     STATE = state; NSTATE = off;
@@ -377,18 +380,26 @@ static void step_plain(const Member *m, const float *x, float *out) {
 
 static void step_mlp(const Member *m, const float *x, float *out) {
     float in[SCR], a[SCR], b[SCR];
-    const int S = m->nscale, width = 112 * (1 + S);
+    const int S = m->nscale, V = m->nvol, width = 112 * (1 + S + V);
     const float *p = m->w;
     const float *keep = p; p += S;
+    const float *vkeep = p; p += V;
     const float *shift = p; p += width;
     const float *scale = p; p += width;
-    float *ema = m->s;
+    float *ema = m->s, *vol = m->s + 112 * S;
     for (int j = 0; j < 112; j++) in[j] = x[j];
     for (int k = 0; k < S; k++)
         for (int j = 0; j < 112; j++) {              /* dev = (x − ema)·keep, ema' = x − dev */
             float dev = (x[j] - ema[k * 112 + j]) * keep[k];
             ema[k * 112 + j] = x[j] - dev;
             in[112 * (1 + k) + j] = dev;
+        }
+    for (int k = 0; k < V; k++)                      /* EMA |dev| первой шкалы: vol' = a − (a − vol)·keep */
+        for (int j = 0; j < 112; j++) {
+            const float a = fabsf(in[112 + j]);
+            const float v = a - (a - vol[k * 112 + j]) * vkeep[k];
+            vol[k * 112 + j] = v;
+            in[112 * (1 + S + k) + j] = v;
         }
     for (int j = 0; j < width; j++) in[j] = (in[j] - shift[j]) * scale[j];
     p = lin(p, in, a, m->w1, width);

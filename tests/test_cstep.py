@@ -46,13 +46,15 @@ def with_attention(model):
 def members():
     mlp = make_model('mlp-dist')
     mlp.set_input_stats(torch.linspace(-0.5, 0.5, mlp.input_width), torch.linspace(0.5, 2.0, mlp.input_width))
+    vol = make_model('mlp-vol')
+    vol.set_input_stats(torch.linspace(-0.5, 0.5, vol.input_width), torch.linspace(0.5, 2.0, vol.input_width))
     plain_gru = build('gru', hidden=8, layers=2, dist_bins=5)
     plain_gru.reg_head.set_values(torch.tensor([-2.0, -0.5, 0.0, 0.7, 2.0]))
     # Окна 4 и 48 короче тестовой посл. (300): кольцо окна проворачивается; dim 5 — хвост не кратен 8.
     return [make_model('res-lstm-dist'), small('res-gru', layers=1), small('res-lstm', layers=2), mlp,
             make_model('lstm-dist'), plain_gru.eval(),
             with_attention(small('res-lstm', layers=2, attn_window=4, attn_dim=5)),
-            with_attention(small('res-gru', layers=1, attn_window=48, attn_dim=8))]
+            with_attention(small('res-gru', layers=1, attn_window=48, attn_dim=8)), vol]
 
 
 def torch_sequence(model, features):
@@ -63,7 +65,7 @@ def torch_sequence(model, features):
 def test_c_step_matches_torch_per_member_and_blend(tmp_path):
     solution = load_solution()
     models = members()
-    blend = [0.25, 0.15, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1]
+    blend = [0.2, 0.15, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.05]
     plan, weights, blend_arr = export(models, blend)
     np.savez(tmp_path / 'cstep.npz', plan=plan, weights=weights, blend=blend_arr)
     shutil.copy(ROOT / 'submission' / 'cstep.c', tmp_path / 'cstep.c')
