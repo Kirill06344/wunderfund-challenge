@@ -22,13 +22,13 @@
 ([weighting](results/weighting.md)). Сдвиг уровней на LB +0.0012 — на пороге. Второй сид B3-d96 — ноль, разброс сидов
 на полном train ~0.004 ([ensembles](results/ensembles.md)).
 
-**Идёт ночью** (служба `wnn-queue-0110`, лог `runs/queue/queue_0110.log`, скрипт `runs/queue/queue_0110.sh`; при выходе
-из системы служба остановится — тогда добрать руками командами ниже; ядра на Kaggle идут сами):
-1. Полный **R + маска** (`full/reslstm1-distmse-mask25`, ripkob, с 03:25, ~2.5 ч).
-2. Скрин **маска + сдвиг** (`2000b/res1-distmse-mask25-lshift`) → архив `runs/submissions/lbp-mask25-lshift.zip` —
-   пара к `lbp-mask25` (0.6502), проходит при ≥ 0.6512.
-3. Полный **W + маска** (`full/reslstm1-h256-distmse-mask25`) — после скрина 2, ~3.7 ч.
-4. Полный **Md + маска** (`full/mlp256-distmse-mask25`) — после R, ~2.7 ч.
+**На Kaggle (ripkob) идут сами, локальная очередь остановлена — утром всё руками:**
+1. Полный **R + маска** (`full/reslstm1-distmse-mask25`, с 03:25, ~2.5 ч) — забрать.
+2. Скрин **маска + сдвиг** (`2000b/res1-distmse-mask25-lshift`) — забрать, `score_batch`, `dump_preds`, архив
+   `export_c.py --out runs/candidates/lbp-mask25-lshift <slug>` → `make_submission.py` — пара к `lbp-mask25` (0.6502),
+   проходит при ≥ 0.6512.
+3. **Не запущены, запустить утром:** полный **W + маска** (`full/reslstm1-h256-distmse-mask25`, ~3.7 ч) и полный
+   **Md + маска** (`full/mlp256-distmse-mask25`, ~2.7 ч) — оба нужен датасет `wnn-mask-10607b` (расшарен на ripkob).
 
 Забрать любое: `kaggle_train.py --config <cfg> --fetch-only --runner-user ripkob --runner-token ~/.kaggle/mx_access_token`.
 
