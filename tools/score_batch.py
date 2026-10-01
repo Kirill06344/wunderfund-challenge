@@ -169,9 +169,10 @@ def read_ema_scales(onnx_path: Path, width: int):
     meta = json.loads(meta_path.read_text())
     scales = [float(s) for s in meta['ema_scales']]
     vol = [float(s) for s in meta.get('vol_scales', [])]
-    if N_FEATURES * (1 + len(scales) + len(vol)) != width:
+    vol_only = bool(meta.get('vol_only', False))
+    if N_FEATURES * (1 + (0 if vol_only else len(scales)) + len(vol)) != width:
         raise ValueError(f'{meta_path.name}: {len(scales)} + {len(vol)} шкал не дают вход {width}')
-    return scales, vol
+    return scales, vol, vol_only
 
 
 class BatchRunner:
@@ -207,7 +208,7 @@ class BatchRunner:
         self.width = int(feature_inputs[0].shape[-1])
         self.ema_scales = ()
         if self.width != N_FEATURES:
-            self.ema_scales, self.vol_scales = read_ema_scales(onnx_path, self.width)
+            self.ema_scales, self.vol_scales, self.vol_only = read_ema_scales(onnx_path, self.width)
             # Порядок операций тот же, что в графе: dev = (x − ema)·keep,
             # ema' = x − dev. Побитово то же самое, что считает шаговый граф.
             self.ema_keep = np.array([1.0 - 1.0 / s for s in self.ema_scales],
@@ -229,7 +230,8 @@ class BatchRunner:
         отклонения и EMA модуля отклонения первой шкалы — порядок операций как в графе."""
         batch, steps, _ = features.shape
         scales, vols = len(self.ema_scales), len(self.vol_scales)
-        wide = np.empty((batch, steps, 1 + scales + vols, N_FEATURES), dtype=np.float32)
+        shown = 0 if self.vol_only else scales      # отклонения во входе (у --vol-only их нет)
+        wide = np.empty((batch, steps, 1 + shown + vols, N_FEATURES), dtype=np.float32)
         wide[:, :, 0] = features
         ema = np.zeros((batch, scales, N_FEATURES), dtype=np.float32)
         vol = np.zeros((batch, vols, N_FEATURES), dtype=np.float32)
@@ -237,11 +239,12 @@ class BatchRunner:
             row = features[:, step:step + 1]
             deviation = (row - ema) * self.ema_keep
             ema = row - deviation
-            wide[:, step, 1:1 + scales] = deviation
+            if shown:
+                wide[:, step, 1:1 + shown] = deviation
             if vols:
                 size = np.abs(deviation[:, :1])
                 vol = size - (size - vol) * self.vol_keep
-                wide[:, step, 1 + scales:] = vol
+                wide[:, step, 1 + shown:] = vol
         return wide.reshape(batch, steps, -1)
 
     def run_lockstep(self, features: np.ndarray) -> np.ndarray:

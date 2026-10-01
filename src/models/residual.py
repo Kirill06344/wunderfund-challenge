@@ -135,13 +135,16 @@ class ResidualStack(StackBase):
     def __init__(self, cell: str = 'lstm', hidden: int = 96, layers: int = 2,
                  d_model: int = 64, ffn: int = 256, standardize: bool = False,
                  num_embed: str = '', a7_embed: int = 0, a7_count: int = 0, dist_bins: int = 0,
-                 attn_window: int = 0, attn_dim: int = 32, diff_input: bool = False):
+                 attn_window: int = 0, attn_dim: int = 32, diff_input: bool = False,
+                 ema_scales: tuple = (), vol_scales: tuple = (), vol_only: bool = False):
         if cell not in CELLS:
             raise ValueError(f'неизвестная ячейка {cell!r}')
         if ffn % 2:
             raise ValueError('ffn делится пополам на значение и гейт')
+        if ema_scales and not vol_only:
+            raise ValueError('res-*: EMA-вход только как скользящий масштаб (--vol-only)')
         super().__init__(standardize=standardize, num_embed=num_embed, a7_embed=a7_embed,
-                         diff_input=diff_input)
+                         diff_input=diff_input, ema_scales=ema_scales, vol_scales=vol_scales, vol_only=vol_only)
         self.cell = cell
         self.hidden = hidden
         self.inp = nn.Linear(self.input_width, d_model)
@@ -155,6 +158,16 @@ class ResidualStack(StackBase):
         self.attn_dim = attn_dim
         self.attn = (nn.ModuleList(WindowAttention(d_model, attn_dim, attn_window)
                                    for _ in range(layers)) if attn_window else None)
+        # Масштаб признаков разный до ×74, у EMA-волатильности ещё больше: как у MLP — фиксированная
+        # нормировка по статистикам train (`set_input_stats`). Буферы только при EMA-входе.
+        if self.ema_scales:
+            self.register_buffer('in_shift', torch.zeros(self.input_width))
+            self.register_buffer('in_scale', torch.ones(self.input_width))
+
+    def set_input_stats(self, shift, scale) -> None:
+        with torch.no_grad():
+            self.in_shift.copy_(torch.as_tensor(shift))
+            self.in_scale.copy_(torch.as_tensor(scale))
 
     @property
     def states_per_layer(self) -> int:
@@ -199,6 +212,8 @@ class ResidualStack(StackBase):
         return rnn + attn + prev
 
     def forward_net(self, out, states):
+        if self.ema_scales:
+            out = (out - self.in_shift) * self.in_scale
         x = self.inp(out)
         outgoing, attn_out = [], []
         for i, block in enumerate(self.blocks):

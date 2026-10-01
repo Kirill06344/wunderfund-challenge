@@ -165,7 +165,7 @@ def export_batch_onnx(model, path: Path, device):
     """
     folded = prepare_export(model, device)
     wrapper = AugmentedInput(folded).eval()
-    width = N_FEATURES + folded.ema_width
+    width = folded.input_width
     # Только состояния сети: EMA-вход батчевому графу не нужен, отклонения
     # ему считают заранее по всей последовательности.
     keep = folded.n_net_states
@@ -180,6 +180,7 @@ def export_batch_onnx(model, path: Path, device):
     )
     path.with_suffix('.meta.json').write_text(json.dumps({
         'ema_scales': list(folded.ema_scales), 'vol_scales': list(folded.vol_scales),
+        'vol_only': bool(folded.vol_only),
         'n_features': N_FEATURES,
     }, indent=2))
     model.train()

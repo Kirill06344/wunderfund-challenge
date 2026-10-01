@@ -150,8 +150,12 @@ class StackBase(nn.Module):
     """Входной конвейер плюс контракт состояний. Сама сеть — в наследнике."""
 
     def __init__(self, standardize: bool = False, ema_scales: tuple = (),
-                 num_embed: str = '', a7_embed: int = 0, vol_scales: tuple = (), diff_input: bool = False):
+                 num_embed: str = '', a7_embed: int = 0, vol_scales: tuple = (), diff_input: bool = False,
+                 vol_only: bool = False):
         super().__init__()
+        # Только масштаб (`--vol-only`): к сырым признакам — одна EMA-волатильность, без отклонений от EMA
+        # (отклонения у RNN давали паритет). Уровень EMA первой шкалы живёт в состоянии лишь ради |x − EMA|.
+        self.vol_only = vol_only
         # Поток (`--diff-input`): к 112 признакам строки — их приращения Δx_t = x_t − x_{t−1}, стационарный
         # «поток ордеров» по каждой колонке. Прошлая строка — состояние `prev` (нули в начале посл.).
         self.diff_input = diff_input
@@ -163,6 +167,8 @@ class StackBase(nn.Module):
         self.vol_scales = tuple(float(s) for s in vol_scales)
         if self.vol_scales and (not self.ema_scales or self.ema_scales[0] != min(self.ema_scales)):
             raise ValueError('--vol-scales: нужна --ema-scales, самая короткая шкала — первой')
+        if vol_only and not self.vol_scales:
+            raise ValueError('--vol-only без --vol-scales бессмыслен')
         # Эмбеддинг чисел: к 112 сырым признакам добавляется нелинейное
         # преобразование каждой колонки по отдельности. `pleK` — кусочно-линейное
         # кодирование по K квантильным бинам колонки (без параметров: первый слой
@@ -238,7 +244,8 @@ class StackBase(nn.Module):
 
     @property
     def input_width(self) -> int:
-        return (N_FEATURES * (1 + len(self.ema_scales) + len(self.vol_scales) + int(self.diff_input))
+        deviations = 0 if self.vol_only else len(self.ema_scales)
+        return (N_FEATURES * (1 + deviations + len(self.vol_scales) + int(self.diff_input))
                 + self.embed_width + self.a7_embed)
 
     def build_embeddings(self, a7_count: int = 0) -> None:
@@ -354,7 +361,8 @@ class StackBase(nn.Module):
         size = torch.abs(deviation[..., :N_FEATURES])
         vol, vol_out = self.ema_run(torch.cat([size] * len(self.vol_scales), -1),
                                     ema[..., wide.shape[-1]:], self.vol_keep)
-        return torch.cat([features, deviation, vol], -1), torch.cat([outgoing, vol_out], -1)
+        parts = [features, vol] if self.vol_only else [features, deviation, vol]
+        return torch.cat(parts, -1), torch.cat([outgoing, vol_out], -1)
 
     def prepare_input(self, features, states):
         """Стандартизация и расширение входа. Возвращает (вход, хвост состояний).

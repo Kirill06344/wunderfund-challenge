@@ -53,7 +53,7 @@ def test_step_graph_matches_torch_and_batchifies(name, tmp_path):
     np.testing.assert_allclose(out[1], expected, rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.parametrize('name', ['lstm-ema', 'mlp', 'mlp-dist', 'mlp-res', 'mlp-vol', 'res-lstm-diff'])
+@pytest.mark.parametrize('name', ['lstm-ema', 'mlp', 'mlp-dist', 'mlp-res', 'mlp-vol', 'res-lstm-diff', 'res-lstm-vol'])
 def test_step_graph_with_ema_state_matches_torch(name, tmp_path):
     """EMA-состояние — вход/выход шагового графа наравне со скрытыми; батчем такие не гоняют."""
     model = make_model(name)
@@ -75,7 +75,7 @@ def test_step_graph_with_ema_state_matches_torch(name, tmp_path):
     np.testing.assert_allclose(np.stack(rows), expected, rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.parametrize('name', ['mlp', 'mlp-vol'])
+@pytest.mark.parametrize('name', ['mlp', 'mlp-vol', 'res-lstm-vol'])
 def test_batch_graph_with_numpy_augment_matches_torch(name, tmp_path):
     """Батчевый граф MLP берёт расширенный вход снаружи: numpy-augment скорера (EMA-отклонения
     и EMA-волатильность) обязан совпасть с тем, что модель считает сама; скан — с циклом."""
