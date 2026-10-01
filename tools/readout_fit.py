@@ -3,16 +3,18 @@
     .venv/bin/python tools/head_probe.py D=wnn-reslstm3-d96-distmse-full:model --every 1 --save-h   # выход ствола
     .venv/bin/python tools/readout_fit.py D=wnn-reslstm3-d96-distmse-full:model --every 1
 
-Строки — выгрузка valid (`dump_preds.selection`), выход ствола — из `head_probe.py --save-h`. Посл. делятся
-пополам по порядку (чётные места — подбор, нечётные — проверка). На подборе с одного старта (исходная голова)
-учатся две головы тем же лоссом, что в обучении (CE по корзинам + wMSE на декодированный прогноз): линейная (как
-исходная) и линейная + MLP 64 с нулевым выходом на старте. Обе видят период valid, поэтому сравнивать их надо
-между собой: разница — цена нелинейности при том же сдвиге периода. Исходная голова — для порядка величин.
+Строки — выгрузка valid (`dump_preds.selection`), выход ствола — из `head_probe.py --save-h`. Посл. по порядку:
+нечётные места — проверка, чётные — подбор и остановка поровну. С одного старта (исходная голова) учатся две головы
+тем же лоссом, что в обучении (CE по корзинам + wMSE на декодированный прогноз), на одних и тех же батчах: линейная
+и линейная + MLP с нулевым выходом на старте. Нескоримые строки в выгрузке — каждая 10-я, поэтому в обоих лоссах
+их вес 10. Эпоха каждой головы — лучшая по остановке. Печатает лосс подбора по эпохам и Δ на проверке с 95% по
+посл. Обе головы видят период valid, поэтому разница MLP − линейная — цена нелинейности, а линейная − исходная —
+подгонка под период.
 """
 from __future__ import annotations
 
 import argparse
-import json
+import copy
 import sys
 from pathlib import Path
 
@@ -55,13 +57,39 @@ def gwp(y, p, rows):
     return float(np.mean([weighted_pearson(y[rows, k], np.clip(p[rows, k], -2, 2)) for k in range(2)]))
 
 
+def boot_delta(y, scored, seq_of_row, base, var, n, seed=20261002):
+    """Δ GWP var − base и 95% по посл. (парный bootstrap по моментам посл., как `half_eval.py --boot`)."""
+    _, q = np.unique(seq_of_row, return_inverse=True)
+    nq = q.max() + 1
+    counts = np.random.default_rng(seed).multinomial(nq, np.full(nq, 1 / nq), size=n)
+
+    def moments(pr, sel):
+        p = np.clip(pr, -2, 2)
+        w = np.abs(y) * sel[:, None]
+        return np.stack([np.stack([np.bincount(q, c[:, t], nq) for c in (w, w * y, w * p, w * y * y, w * p * p,
+                                                                          w * y * p)], -1) for t in range(2)], 1)
+
+    def score(m):
+        w, sy, sp, syy, spp, syp = np.moveaxis(m, -1, 0)
+        return ((syp - sy * sp / w) / np.sqrt((syy - sy * sy / w) * (spp - sp * sp / w))).mean(-1)
+
+    out = []
+    for sel in (scored, ~scored):
+        mb, mv = moments(base, sel), moments(var, sel)
+        d = score(np.einsum('bq,qtk->btk', counts, mv)) - score(np.einsum('bq,qtk->btk', counts, mb))
+        lo, hi = np.quantile(d, [0.025, 0.975])
+        out.append(f'{score(mv.sum(0)) - score(mb.sum(0)):+.5f} [{lo:+.5f}; {hi:+.5f}]')
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('member', help='ИМЯ=слаг[:чекпойнт], как у head_probe.py')
     ap.add_argument('--every', type=int, default=1)
     ap.add_argument('--hidden', type=int, default=64)
-    ap.add_argument('--epochs', type=int, default=4)
-    ap.add_argument('--lr', type=float, default=1e-3)
+    ap.add_argument('--epochs', type=int, default=6)
+    ap.add_argument('--lr', type=float, default=3e-4)
+    ap.add_argument('--boot', type=int, default=1000)
     a = ap.parse_args()
     torch.manual_seed(0)
     name, _, run = a.member.partition('=')
@@ -86,37 +114,62 @@ def main():
         raise SystemExit(f'строк выгрузки {len(take)}, выхода ствола {len(h)}')
     y = np.clip(meta['y'][take].astype(np.float64), -2, 2)
     scored = meta['scored'][take]
-    fit, test = place % 2 == 0, place % 2 == 1
+    # Посл.: нечётные места — проверка, чётные — подбор (place % 4 == 0) и остановка (place % 4 == 2).
+    fit, stop, test = place % 4 == 0, place % 4 == 2, place % 2 == 1
     mids = (values[1:] + values[:-1]) / 2
     H = torch.from_numpy(h.astype(np.float32))
     Y = torch.from_numpy(y.astype(np.float32))
     idx = torch.bucketize(Y.contiguous(), mids)
+    # Выгрузка — все скоримые и каждая 10-я нескоримая: вес 10 возвращает строкам долю, как в полном valid.
+    R = torch.from_numpy(np.where(scored, 1.0, 10.0).astype(np.float32))
     fit_rows = torch.from_numpy(np.flatnonzero(fit))
-    report = {}
-    with torch.no_grad():
-        _, base = Readout(heads, values, 0)(H[test])
-    report['исходная голова'] = base.numpy()
-    for label, hidden in (('линейная, переподбор', 0), (f'линейная + MLP {a.hidden}', a.hidden)):
+    gen = torch.Generator().manual_seed(0)
+    perms = [fit_rows[torch.randperm(len(fit_rows), generator=gen)] for _ in range(a.epochs)]   # общие для голов
+
+    def predict(model, rows):
+        with torch.no_grad():
+            return np.concatenate([model(H[rows[i:i + 65536]])[1].numpy() for i in range(0, len(rows), 65536)])
+
+    test_rows = np.flatnonzero(test)
+    stop_rows = np.flatnonzero(stop)
+    report = {'исходная голова': predict(Readout(heads, values, 0), test_rows)}
+    print(f'{name}: подбор {int(fit.sum())} строк, остановка {int(stop.sum())}, проверка {len(test_rows)} строк '
+          f'({int(np.unique(place[test]).size)} посл.); вес нескоримых 10, lr {a.lr}', flush=True)
+    for label, hidden in (('линейная', 0), (f'линейная + MLP {a.hidden}', a.hidden)):
         model = Readout(heads, values, hidden)
         opt = torch.optim.Adam(model.parameters(), lr=a.lr)
-        for epoch in range(a.epochs):
-            perm = fit_rows[torch.randperm(len(fit_rows))]
+        best = (gwp(y[stop], predict(model, stop_rows), scored[stop]), 0, copy.deepcopy(model.state_dict()))
+        print(f'{label}: эпоха 0, остановка {best[0]:.5f}', flush=True)
+        for epoch, perm in enumerate(perms, 1):
+            total = norm = 0.0
             for i in range(0, len(perm), 8192):
                 b = perm[i:i + 8192]
+                r = R[b]
                 logits, pred = model(H[b])
-                ce = sum(nn.functional.cross_entropy(l, idx[b, j]) for j, l in enumerate(logits)) / 2
-                w = Y[b].abs()
+                ce = sum((nn.functional.cross_entropy(l, idx[b, j], reduction='none') * r).sum() / r.sum()
+                         for j, l in enumerate(logits)) / 2
+                w = Y[b].abs() * r[:, None]
                 loss = ce + (w * (pred - Y[b]) ** 2).sum() / w.sum().clamp_min(1e-9)
                 opt.zero_grad()
                 loss.backward()
                 opt.step()
-        with torch.no_grad():
-            report[label] = model(H[test])[1].numpy()
-    yt, st = y[test], scored[test]
-    print(f'{name}: подбор {int(fit.sum())} строк, проверка {int(test.sum())} строк ({len(groups) // 2} посл.)')
+                total += float(loss) * len(b)
+                norm += len(b)
+            s = gwp(y[stop], predict(model, stop_rows), scored[stop])
+            print(f'{label}: эпоха {epoch}, лосс подбора {total / norm:.5f}, остановка {s:.5f}', flush=True)
+            if s > best[0]:
+                best = (s, epoch, copy.deepcopy(model.state_dict()))
+        model.load_state_dict(best[2])
+        print(f'{label}: берём эпоху {best[1]}', flush=True)
+        report[label] = predict(model, test_rows)
+    yt, st, qt = y[test], scored[test], place[test]
     print('| голова | скоримые | вне маски |')
     for label, p in report.items():
         print(f'| {label} | {gwp(yt, p, st):.5f} | {gwp(yt, p, ~st):.5f} |')
+    labels = list(report)
+    for base, var in ((labels[0], labels[1]), (labels[1], labels[2])):
+        d = boot_delta(yt, st, qt, report[base], report[var], a.boot)
+        print(f'Δ {var} − {base}, 95% по посл.: скоримые {d[0]}, вне маски {d[1]}')
 
 
 if __name__ == '__main__':
