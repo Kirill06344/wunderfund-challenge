@@ -680,3 +680,12 @@ list --mine` — индекс, он отстаёт; правду о датасе
 «новая версия видна» ложно проходила — ядро уходило со старым кодом и падало на проверке хэша. Исправлено в
 `kaggle_train.py` (операции владельца без `KAGGLE_API_TOKEN`, ошибка заливки — стоп, факт — по времени обновления
 датасета); в очередях токен исполнителя — только префиксом к командам статуса.
+
+Запуск очереди — службой, чтобы она пережила закрытие терминала и сессии агента:
+
+    systemd-run --user --unit wnn-queue-<ддмм><буква> -p WorkingDirectory=$PWD \
+        -p StandardOutput=append:$PWD/runs/queue/queue_<ддмм><буква>.log \
+        -p StandardError=append:$PWD/runs/queue/queue_<ддмм><буква>.log /bin/bash $PWD/runs/queue/queue_<ддмм><буква>.sh
+
+Без `StandardOutput=append:` вывод уходит в журнал (`journalctl --user -u …`), а не в лог. Служба гаснет с выходом
+из системы — тогда готовое забирать `kaggle_train.py … --fetch-only`. Остановить — `systemctl --user stop <служба>`.

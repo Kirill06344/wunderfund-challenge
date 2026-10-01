@@ -6,14 +6,9 @@
 
 ## Статус
 
-| | valid | public LB | сервер |
-|---|---:|---:|---:|
-| baseline организаторов | 0.6171 | 0.5935 | 27:00 |
-| LSTM-96, полный train | 0.6816 | 0.6533 | 25:32 |
-| **пара LSTM-96 + GRU-96, train+valid, один граф** | — | **0.6557** | 42:27 |
-| топ-8 / лидер | | 0.6632 / 0.6651 | |
-
-Дедлайн сабмитов 15.11.2026, 5 в день; финал — только private LB.
+Вехи и лучший сабмит — [CLAUDE.md](../CLAUDE.md), раздел «Статус»; что сейчас и сколько до топ-8 — [plan.md](plan.md),
+«Сейчас»; все сабмиты — [results/submissions.md](results/submissions.md). Дедлайн сабмитов 15.11.2026, 5 в день;
+финал — только private LB.
 
 ## Куда смотреть
 
@@ -33,9 +28,9 @@
 | [`configs/`](../configs/README.md) | один YAML — один прогон; `base/`, скрины `2000b/`, полный train `full/` |
 | `src/` | пакет обучения: `train.py` (CLI, эпоха), `data`, `losses`, `loops`, `export`, `config`, `online`, `models/` |
 | `tests/` | pytest-контракт: причинность, перенос состояния, ONNX, метрика, конфиги — гейт перед каждым ядром |
-| `tools/` | Kaggle (`kaggle_train`, `kaggle_upload`), скореры, такт, склейка ансамбля, ZIP |
-| `scripts/01…04` | шаги цикла: подвыборка → обучение → valid → кандидат |
-| `submission/` | `solution.py` сабмита (раскладку состояний читает из графа) |
+| `tools/` | Kaggle (`kaggle_train`, `kaggle_upload`), экспорт в C (`export_c`), выгрузки прогнозов и сравнения (`dump_preds_c`, `half_eval`), скореры, такт, ZIP |
+| `scripts/01…04` | шаги цикла ONNX-пути: подвыборка → обучение → valid → кандидат |
+| `submission/` | `solution_c.py` + `cstep.c` — сабмит на C; `solution.py`, `solution_ens.py` — ONNX-путь |
 
 ## Правила ведения
 
