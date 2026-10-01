@@ -32,6 +32,8 @@ def rebuild(args: dict, state: dict):
         extra = {'d_model': args['d_model'], 'ffn': args['ffn']}
         if args.get('attn_window'):
             extra.update(attn_window=args['attn_window'], attn_dim=args['attn_dim'])
+        if args.get('diff_input'):
+            extra['diff_input'] = True
     if args['arch'] == 'mlp' and args.get('mlp_res'):
         extra = {'res_blocks': args['mlp_res'], 'ffn': args['ffn']}
     if args['arch'] == 'mamba':

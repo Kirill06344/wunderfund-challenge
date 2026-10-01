@@ -150,8 +150,13 @@ class StackBase(nn.Module):
     """Входной конвейер плюс контракт состояний. Сама сеть — в наследнике."""
 
     def __init__(self, standardize: bool = False, ema_scales: tuple = (),
-                 num_embed: str = '', a7_embed: int = 0, vol_scales: tuple = ()):
+                 num_embed: str = '', a7_embed: int = 0, vol_scales: tuple = (), diff_input: bool = False):
         super().__init__()
+        # Поток (`--diff-input`): к 112 признакам строки — их приращения Δx_t = x_t − x_{t−1}, стационарный
+        # «поток ордеров» по каждой колонке. Прошлая строка — состояние `prev` (нули в начале посл.).
+        self.diff_input = diff_input
+        if diff_input and (ema_scales or num_embed or a7_embed or standardize):
+            raise ValueError('--diff-input — без EMA-входа, эмбеддингов и стандартизации')
         self.ema_scales = tuple(float(s) for s in ema_scales)
         # EMA-волатильность (`--vol-scales`): EMA от |x − EMA| самой короткой шкалы, по 112 на
         # шкалу — режим посл. без уровня признака. Живёт в том же состоянии `ema` после EMA-шкал.
@@ -233,7 +238,7 @@ class StackBase(nn.Module):
 
     @property
     def input_width(self) -> int:
-        return (N_FEATURES * (1 + len(self.ema_scales) + len(self.vol_scales))
+        return (N_FEATURES * (1 + len(self.ema_scales) + len(self.vol_scales) + int(self.diff_input))
                 + self.embed_width + self.a7_embed)
 
     def build_embeddings(self, a7_count: int = 0) -> None:
@@ -363,6 +368,10 @@ class StackBase(nn.Module):
             out = (out - self.feat_shift) * self.feat_scale
         if self.num_embed or self.a7_embed:
             return self.embed(out), ()
+        if self.diff_input:
+            prev = states[self.n_net_states]
+            shifted = torch.cat([prev, out[:, :-1]], 1) if out.shape[1] > 1 else prev
+            return torch.cat([out, out - shifted], -1), (out[:, -1:],)
         if not self.ema_scales:
             return out, ()
         out, next_ema = self.augment(out, states[self.n_net_states])
@@ -378,6 +387,15 @@ class StackBase(nn.Module):
 
     def ema_state_names(self):
         return ('ema',) if self.ema_scales else ()
+
+    def trailing_state_names(self):
+        """Состояния входного конвейера после состояний сети: EMA или прошлая строка для потока."""
+        return ('prev',) if self.diff_input else self.ema_state_names()
+
+    def trailing_zero_state(self, batch: int, device):
+        if self.diff_input:
+            return (torch.zeros((batch, 1, N_FEATURES), device=device),)
+        return self.ema_zero_state(batch, device)
 
     # ── голова ──────────────────────────────────────────────────────────────
 

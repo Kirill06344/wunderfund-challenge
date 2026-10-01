@@ -135,12 +135,13 @@ class ResidualStack(StackBase):
     def __init__(self, cell: str = 'lstm', hidden: int = 96, layers: int = 2,
                  d_model: int = 64, ffn: int = 256, standardize: bool = False,
                  num_embed: str = '', a7_embed: int = 0, a7_count: int = 0, dist_bins: int = 0,
-                 attn_window: int = 0, attn_dim: int = 32):
+                 attn_window: int = 0, attn_dim: int = 32, diff_input: bool = False):
         if cell not in CELLS:
             raise ValueError(f'неизвестная ячейка {cell!r}')
         if ffn % 2:
             raise ValueError('ffn делится пополам на значение и гейт')
-        super().__init__(standardize=standardize, num_embed=num_embed, a7_embed=a7_embed)
+        super().__init__(standardize=standardize, num_embed=num_embed, a7_embed=a7_embed,
+                         diff_input=diff_input)
         self.cell = cell
         self.hidden = hidden
         self.inp = nn.Linear(self.input_width, d_model)
@@ -179,22 +180,23 @@ class ResidualStack(StackBase):
                 names.append(f'cell_{i}')
         if self.attn is not None:
             names += [f'pairs_{i}' for i in range(len(self.blocks))]
-        return tuple(names)
+        return tuple(names) + self.trailing_state_names()
 
     def zero_state(self, batch: int, device) -> tuple:
         rnn = tuple(torch.zeros((1, batch, self.hidden), device=device)
                     for _ in range(self.n_rnn_states))
-        if self.attn is None:
-            return rnn
-        return rnn + tuple(torch.zeros((batch, self.attn_window, 2 * self.attn_dim), device=device)
-                           for _ in self.blocks)
+        attn = () if self.attn is None else tuple(
+            torch.zeros((batch, self.attn_window, 2 * self.attn_dim), device=device) for _ in self.blocks)
+        return rnn + attn + self.trailing_zero_state(batch, device)
 
     def batch_zero_state(self, features) -> list:
         """Нулевые состояния внутри батчевого графа (`ZeroStateWrapper`): батч из входа."""
         batch = features.shape[0]
         rnn = [features.new_zeros(1, batch, self.hidden) for _ in range(self.n_rnn_states)]
-        return rnn + [features.new_zeros(batch, self.attn_window, 2 * self.attn_dim)
-                      for _ in range(self.n_net_states - self.n_rnn_states)]
+        attn = [features.new_zeros(batch, self.attn_window, 2 * self.attn_dim)
+                for _ in range(self.n_net_states - self.n_rnn_states)]
+        prev = [features.new_zeros(batch, 1, features.shape[-1])] if self.diff_input else []
+        return rnn + attn + prev
 
     def forward_net(self, out, states):
         x = self.inp(out)

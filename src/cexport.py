@@ -96,8 +96,9 @@ def member_arrays(model, quant: bool = False) -> tuple[list[int], list[np.ndarra
             parts += lin(block.up.weight, block.up.bias, quant) + lin(block.down.weight, block.down.bias, quant)
         v = _head(model.reg_head, parts, quant)
         window, dim = (model.attn_window, model.attn_dim) if model.attn is not None else (0, 0)
+        # У residual поле nscale пустое — в нём флаг потока на входе (cstep.c: вход [x, x − prev]).
         plan = [kind, model.inp.in_features, model.inp.out_features, model.hidden,
-                model.blocks[0].up.out_features, v, len(model.blocks), window, dim, 0]
+                model.blocks[0].up.out_features, v, len(model.blocks), window, dim, int(model.diff_input)]
     elif isinstance(model, RecurrentStack):
         if (model.ema_scales or model.standardize or model.num_embed or model.side is not None
                 or model.cell not in TYPES):

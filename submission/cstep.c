@@ -197,8 +197,9 @@ static int rnn_state_size(const Member *m) {
     return m->layers * m->h;
 }
 
+/* У residual nscale — флаг потока на входе: состояние ещё 112 чисел прошлой строки (после колец внимания). */
 static int state_size(const Member *m) {
-    if (m->type == 1 || m->type == 2) return rnn_state_size(m) + m->layers * m->w1 * 2 * m->w2;
+    if (m->type == 1 || m->type == 2) return rnn_state_size(m) + m->layers * m->w1 * 2 * m->w2 + 112 * m->nscale;
     if (m->type == 4 || m->type == 5) return rnn_state_size(m);
     return 112 * (m->nscale + m->nvol);
 }
@@ -339,7 +340,13 @@ static void step_res(const Member *m, const float *x, float *out) {
     float xs[SCR / 4], zh[SCR / 2], g[SCR], t[SCR];
     const int d = m->d, h = m->h, lstm = m->type == 1, W = m->w1, dim = m->w2;
     const float *p = m->w;
-    p = lin(p, x, xs, d, m->in);
+    if (m->nscale) {                                 /* вход [x, x − prev], prev ← x */
+        float *prev = m->s + rnn_state_size(m) + (long)m->layers * W * 2 * dim;
+        for (int j = 0; j < 112; j++) { t[j] = x[j]; t[112 + j] = x[j] - prev[j]; prev[j] = x[j]; }
+        p = lin(p, t, xs, d, m->in);
+    } else {
+        p = lin(p, x, xs, d, m->in);
+    }
     float *s = m->s, *ring = m->s + rnn_state_size(m);
     for (int l = 0; l < m->layers; l++) {
         rmsnorm(xs, p, zh, d); p += d;

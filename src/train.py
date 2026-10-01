@@ -170,6 +170,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--ema-scales', default='',
                         help='горизонты EMA через запятую, напр. 16,128,1024; '
                              'вход графа растёт до 112*(1+число шкал)')
+    parser.add_argument('--diff-input', action='store_true',
+                        help='res-*: к 112 признакам строки — их приращения x_t − x_{t−1} (поток по колонкам)')
     parser.add_argument('--vol-scales', default='',
                         help='mlp: горизонты EMA-волатильности (EMA от |x − EMA| первой шкалы '
                              '--ema-scales), +112 входов на шкалу')
@@ -416,8 +418,12 @@ def main(argv=None):
         extra = {'d_model': args.d_model, 'ffn': args.ffn}
         if args.attn_window:
             extra.update(attn_window=args.attn_window, attn_dim=args.attn_dim)
+        if args.diff_input:
+            extra['diff_input'] = True
     if args.arch == 'mlp' and args.mlp_res:
         extra = {'res_blocks': args.mlp_res, 'ffn': args.ffn}
+    if args.diff_input and not args.arch.startswith('res-'):
+        raise SystemExit('--diff-input есть только у res-*')
     vol_scales = tuple(float(s) for s in args.vol_scales.replace(',', ' ').split())
     if vol_scales:
         if args.arch != 'mlp':

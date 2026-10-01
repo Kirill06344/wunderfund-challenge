@@ -53,7 +53,7 @@ def test_step_graph_matches_torch_and_batchifies(name, tmp_path):
     np.testing.assert_allclose(out[1], expected, rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.parametrize('name', ['lstm-ema', 'mlp', 'mlp-dist', 'mlp-res', 'mlp-vol'])
+@pytest.mark.parametrize('name', ['lstm-ema', 'mlp', 'mlp-dist', 'mlp-res', 'mlp-vol', 'res-lstm-diff'])
 def test_step_graph_with_ema_state_matches_torch(name, tmp_path):
     """EMA-состояние — вход/выход шагового графа наравне со скрытыми; батчем такие не гоняют."""
     model = make_model(name)
@@ -124,7 +124,7 @@ def test_state_buffers_step_and_zero_state_batch_graphs_match_torch(name, tmp_pa
     np.testing.assert_allclose(out, expected, rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.parametrize('name', ['mamba', 'mamba-dist', 'res-lstm-attn'])
+@pytest.mark.parametrize('name', ['mamba', 'mamba-dist', 'res-lstm-attn', 'res-lstm-diff'])
 def test_lockstep_runner_on_step_graph_matches_torch(name, tmp_path):
     """Графы с буферами вне op RNN скорер гоняет в ногу: B посл. шаг за шагом тем же шаговым графом."""
     model = make_model(name)

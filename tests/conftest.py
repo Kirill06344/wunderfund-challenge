@@ -26,6 +26,7 @@ SMALL = {
     'lstm-a7': dict(arch='lstm', hidden=8, layers=1, a7_embed=3, a7_count=5),
     'res-lstm': dict(arch='res-lstm', hidden=8, layers=2, d_model=6, ffn=8),
     'res-gru': dict(arch='res-gru', hidden=8, layers=1, d_model=6, ffn=8),
+    'res-lstm-diff': dict(arch='res-lstm', hidden=8, layers=2, d_model=6, ffn=8, dist_bins=5, diff_input=True),
     # Окно 4 — короче чанка теста переноса (32), окно 48 — длиннее.
     'res-lstm-attn': dict(arch='res-lstm', hidden=8, layers=2, d_model=6, ffn=8,
                           attn_window=4, attn_dim=5),

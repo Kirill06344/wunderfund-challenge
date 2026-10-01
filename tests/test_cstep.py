@@ -54,7 +54,9 @@ def members():
     return [make_model('res-lstm-dist'), small('res-gru', layers=1), small('res-lstm', layers=2), mlp,
             make_model('lstm-dist'), plain_gru.eval(),
             with_attention(small('res-lstm', layers=2, attn_window=4, attn_dim=5)),
-            with_attention(small('res-gru', layers=1, attn_window=48, attn_dim=8)), vol]
+            with_attention(small('res-gru', layers=1, attn_window=48, attn_dim=8)), vol,
+            small('res-lstm', layers=2, diff_input=True),
+            with_attention(small('res-gru', layers=1, attn_window=6, attn_dim=4, diff_input=True))]
 
 
 def torch_sequence(model, features):
@@ -65,7 +67,7 @@ def torch_sequence(model, features):
 def test_c_step_matches_torch_per_member_and_blend(tmp_path):
     solution = load_solution()
     models = members()
-    blend = [0.2, 0.15, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.05]
+    blend = [0.2, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.05, 0.05, 0.05, 0.05]
     plan, weights, blend_arr = export(models, blend)
     np.savez(tmp_path / 'cstep.npz', plan=plan, weights=weights, blend=blend_arr)
     shutil.copy(ROOT / 'submission' / 'cstep.c', tmp_path / 'cstep.c')
