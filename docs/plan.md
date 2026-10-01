@@ -4,7 +4,7 @@
 [archive/plan-2026-09.md](archive/plan-2026-09.md). Правило файла: сделанное отсюда
 уходит — строкой в свою тему `results/`, закрытое — в [results/closed.md](results/closed.md).
 
-## Сейчас (30.09)
+## Сейчас (01.10)
 
 **Лучший LB 0.6588, сервер 39:37** — `dbgmw-c8`: B3-d96 + B2 + rGd + Md + W поровну, инференс на C, int8-веса
 ([submissions](results/submissions.md)). **Топ-8 на 01.10 — от 0.6647, №1 — 0.6677**: не хватает ~0.006 LB (~0.006 valid).
@@ -22,13 +22,13 @@
 ([weighting](results/weighting.md)). Сдвиг уровней на LB +0.0012 — на пороге. Второй сид B3-d96 — ноль, разброс сидов
 на полном train ~0.004 ([ensembles](results/ensembles.md)).
 
-**На Kaggle (ripkob) идут сами, локальная очередь остановлена — утром всё руками:**
-1. Полный **R + маска** (`full/reslstm1-distmse-mask25`, с 03:25, ~2.5 ч) — забрать.
-2. Скрин **маска + сдвиг** (`2000b/res1-distmse-mask25-lshift`) — забрать, `score_batch`, `dump_preds`, архив
-   `export_c.py --out runs/candidates/lbp-mask25-lshift <slug>` → `make_submission.py` — пара к `lbp-mask25` (0.6502),
-   проходит при ≥ 0.6512.
-3. **Не запущены, запустить утром:** полный **W + маска** (`full/reslstm1-h256-distmse-mask25`, ~3.7 ч) и полный
-   **Md + маска** (`full/mlp256-distmse-mask25`, ~2.7 ч) — оба нужен датасет `wnn-mask-10607b` (расшарен на ripkob).
+**Утро 01.10 — разобрано** ([weighting](results/weighting.md)):
+1. Полный **R + маска** — на полном train плюс сжался вчетверо: нечётные +0.0006 / вне маски −0.0004 (2000b +0.0028),
+   весь valid −0.0003, шестым в `dbgmw` +0.0002 / 0. Решает LB: **`runs/submissions/r-mask25-full.zip`** против R 0.6553.
+2. Скрин **маска + сдвиг** — на valid −0.0005 к маске одной. Архив **`runs/submissions/lbp-mask25-lshift.zip`** — пара
+   к `lbp-mask25` (0.6502), проходит при ≥ 0.6512.
+3. **Идут на ripkob с 11:21:** полный **W + маска** (`full/reslstm1-h256-distmse-mask25`, ~3.7 ч) и полный **Md + маска**
+   (`full/mlp256-distmse-mask25`, ~2.7 ч). Если LB `r-mask25-full` не даст плюса — W + маску можно не ждать.
 
 Забрать любое: `kaggle_train.py --config <cfg> --fetch-only --runner-user ripkob --runner-token ~/.kaggle/mx_access_token`.
 
