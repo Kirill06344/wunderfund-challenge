@@ -76,7 +76,10 @@ def safety_gate() -> None:
 def run(*args: str, check: bool = True, token: str | None = None) -> str:
     # token — путь к access_token другого аккаунта; KAGGLE_API_TOKEN принимает
     # и путь, и перекрывает ~/.kaggle/access_token.
-    env = {**os.environ, 'KAGGLE_API_TOKEN': token} if token else None
+    # Без token — аккаунт по умолчанию (~/.kaggle/access_token): KAGGLE_API_TOKEN из окружения убираем, иначе
+    # операции владельца (заливка кода) молча уходят от имени исполнителя (01.10: очередь экспортировала токен ripkob).
+    env = ({**os.environ, 'KAGGLE_API_TOKEN': token} if token
+           else {k: v for k, v in os.environ.items() if k != 'KAGGLE_API_TOKEN'})
     result = subprocess.run([KAGGLE, *args], capture_output=True, text=True, env=env)
     output = (result.stdout or '') + (result.stderr or '')
     if check and result.returncode != 0:
@@ -106,6 +109,16 @@ def queued_kernels(token: str | None, digest: str) -> list[str]:
         elif 'running' not in status:
             entry.unlink()
     return waiting
+
+
+def updated_at(listing: str, dataset: str) -> str:
+    """Время последнего обновления датасета из `datasets list` (строка таблицы с его ref) или ''."""
+    for line in listing.splitlines():
+        parts = line.split()
+        if parts and parts[0] == dataset:
+            stamps = [p for p in parts if p[:2] == '20' and '-' in p]
+            return ' '.join(parts[parts.index(stamps[0]):parts.index(stamps[0]) + 2]) if stamps else ''
+    return ''
 
 
 def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> str:
@@ -144,16 +157,23 @@ def upload_code(user: str, code_slug: str, staging: Path, token: str | None) -> 
         'licenses': [{'name': 'other'}],
     }, indent=2))
     existing = run('datasets', 'list', '--mine', '-s', code_slug, check=False)
+    stamp = updated_at(existing, dataset)
     if dataset in existing:
-        print(run('datasets', 'version', '-p', str(staging), '-m', digest, '-q'))
+        out = run('datasets', 'version', '-p', str(staging), '-m', digest, '-q')
     else:
         # Без --public: датасет создаётся приватным. Код публиковать нельзя.
-        print(run('datasets', 'create', '-p', str(staging), '-q'))
+        out = run('datasets', 'create', '-p', str(staging), '-q')
+    print(out)
+    if 'error' in out.lower():  # CLI отвечает кодом 0 и на «Dataset creation error»
+        raise SystemExit(f'{dataset}: заливка кода не удалась:\n{out}')
     for _ in range(40):
         time.sleep(15)
         now = run('datasets', 'files', '-v', dataset, check=False, token=token)
-        # Kaggle распаковывает архив при обработке: в списке `src/…`, а не `src.zip`.
-        if now != before and ('src/' in now or 'src.zip' in now):
+        fresh = updated_at(run('datasets', 'list', '--mine', '-s', code_slug, check=False), dataset)
+        # Kaggle распаковывает архив при обработке: в списке `src/…`, а не `src.zip`. Новая версия — по времени
+        # обновления у владельца (сравнение списков ложно срабатывает, если `before` пришёл с ошибкой).
+        if (fresh and fresh != stamp and now != before and 'error' not in now.lower()
+                and ('src/' in now or 'src.zip' in now)):
             break
     else:
         raise SystemExit(f'{dataset}: новая версия не видна за 10 мин')
