@@ -1,0 +1,5 @@
+note: "R + weight decay 0.1 (вместо 0.01): у соседнего рецепта (GRU 2×128, EMA весов) wd 0.1 лучше 0.3; у нас на LSTM-96 2000b 23.09 спорно (valid −0.001, LB +0.0006…+0.0023 к двум сидам). Регуляризация на подвыборке может не перенестись на полный train. Пара — R 2000b"
+extends: res1-distmse.yaml
+slug: wnn-res-2000-b1-l96-distmse-wd10
+train:
+  weight_decay: 0.1

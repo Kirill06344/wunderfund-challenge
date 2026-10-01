@@ -1,0 +1,5 @@
+note: "R + вес wMSE в распределительной голове 3 (вместо 1): CE + 1·wMSE дала +0.0004…+0.0027 к чистой CE, вес не подбирался; голова у всех пяти участников. Пара — R 2000b"
+extends: res1-distmse.yaml
+slug: wnn-res-2000-b1-l96-distmse-dm3
+train:
+  dist_mse: 3.0
