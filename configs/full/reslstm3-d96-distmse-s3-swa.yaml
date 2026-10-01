@@ -1,0 +1,9 @@
+note: "B3-d96 полный train, сид 3 + SWA с 0.75 хода: сиды 1/2 дали 0.6876/0.6837 на «лучших» эпохах 11/10 (разброс почти весь в u=0.657) — третий сид для разброса и проверка, снимает ли среднее хвоста шум выбора эпохи"
+extends: reslstm3-d96-distmse.yaml
+slug: wnn-reslstm3-d96-distmse-s3-swa-full
+kaggle:
+  timeout_minutes: 360
+train:
+  seed: 3
+  swa_start: 0.75
+  swa_every: 50

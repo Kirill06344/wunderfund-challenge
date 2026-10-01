@@ -247,6 +247,11 @@ def build_parser() -> argparse.ArgumentParser:
                              'последовательностей, 0 — выключено')
     parser.add_argument('--ema', type=float, default=0.0,
                         help='коэффициент EMA весов, 0 — выключено (типично 0.999)')
+    parser.add_argument('--swa-start', type=float, default=0.0,
+                        help='SWA: равное среднее весов с этой доли шагов оптимизатора до конца '
+                             '(0 — выключено, типично 0.75); пишется третьим чекпойнтом model_swa')
+    parser.add_argument('--swa-every', type=int, default=50,
+                        help='SWA: снимок весов в среднее каждые N шагов оптимизатора')
     parser.add_argument('--chrono-init', type=float, default=0.0,
                         help='макс. таймскейл гейта обновления, 0 — обычная инициализация')
     parser.add_argument('--kernel', type=int, default=4,
@@ -546,7 +551,7 @@ def main(argv=None):
     if args.window:
         if (train_t is not None or train_m is not None or horizons or feature_horizons
                 or noise_rng_needed(args) or args.gcorr_weight > 0 or args.ema > 0
-                or args.weight_power != 1.0):
+                or args.weight_power != 1.0 or args.swa_start > 0):
             raise SystemExit('--window собран только для базового лосса: без учителя, маски, '
                              'aux, шума, gcorr, EMA весов и --weight-power')
         if not 0 <= args.burn_in < args.window <= train_x.shape[1]:
@@ -591,6 +596,11 @@ def main(argv=None):
     best_score, best_epoch, best_state = -float('inf'), 0, None
     ema = ({k: v.detach().clone() for k, v in model.state_dict().items()}
            if args.ema > 0 else None)
+    # SWA: равное среднее весов на хвосте обучения. Отложка в 100 посл. шумит, и «лучшая эпоха»
+    # у сидов выпадает на разные эпохи (B3-d96: 11 и 10) — среднее хвоста от этого выбора не зависит.
+    total_steps = max(1, args.epochs * batches_per_epoch * chunks_per_batch)
+    swa_from = int(args.swa_start * total_steps) if args.swa_start > 0 else None
+    swa, swa_count, opt_step = None, 0, 0
     started = time.perf_counter()
     gcorr = GlobalCorr(args.gcorr_decay) if args.gcorr_weight > 0 else None
     if gcorr is not None:
@@ -705,6 +715,18 @@ def main(argv=None):
                 scaler.update()
                 scheduler.step()
                 hiddens = [h.detach() for h in hiddens]
+                opt_step += 1
+                if swa_from is not None and opt_step >= swa_from and (opt_step - swa_from) % args.swa_every == 0:
+                    with torch.no_grad():
+                        if swa is None:
+                            swa = {k: v.detach().clone() for k, v in model.state_dict().items()}
+                        else:
+                            for name, value in model.state_dict().items():
+                                if value.dtype.is_floating_point:
+                                    swa[name].add_(value - swa[name], alpha=1.0 / (swa_count + 1))
+                                else:
+                                    swa[name].copy_(value)
+                    swa_count += 1
                 if ema is not None:
                     with torch.no_grad():
                         for name, value in model.state_dict().items():
@@ -737,6 +759,14 @@ def main(argv=None):
               f'(t0 {ema_sides[0]:.4f} / t1 {ema_sides[1]:.4f})', flush=True)
         model.load_state_dict(last_state)
 
+    swa_score = None
+    if swa is not None:
+        model.load_state_dict(swa)
+        swa_score, swa_sides = evaluate(model, hold_x, hold_y, device, args.chunk, args.batch)
+        print(f'SWA (с {args.swa_start:.2f} хода, {swa_count} снимков): отложка GWP {swa_score:.4f} '
+              f'(t0 {swa_sides[0]:.4f} / t1 {swa_sides[1]:.4f})', flush=True)
+        model.load_state_dict(last_state)
+
     def save(state, stem):
         model.load_state_dict(state)
         torch.save(state, out / f'{stem}.pt')
@@ -754,6 +784,8 @@ def main(argv=None):
          'model')
     if ema is not None:
         save(ema, 'model_ema')
+    if swa is not None:
+        save(swa, 'model_swa')
     model.load_state_dict(last_state)
 
     (out / 'training_log.json').write_text(json.dumps({
@@ -763,7 +795,8 @@ def main(argv=None):
         'torch': torch.__version__, 'history': history,
         'best_epoch': best_epoch, 'best_holdout_gwp': best_score,
         'last_holdout_gwp': history[-1]['holdout_gwp'] if history else None,
-        'ema_holdout_gwp': ema_score, 'feature_stats': stats,
+        'ema_holdout_gwp': ema_score, 'swa_holdout_gwp': swa_score, 'swa_snapshots': swa_count,
+        'feature_stats': stats,
         'ema_scales': list(ema_scales), 'vol_scales': list(vol_scales), 'ema_scan_gap': scan_gap,
         'seq_weight': None if seq_weight is None else {
             'feature': A6_NAME, 'index': A6_INDEX,
