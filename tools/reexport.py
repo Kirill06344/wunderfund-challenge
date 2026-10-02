@@ -38,6 +38,8 @@ def rebuild(args: dict, state: dict):
         extra = {'res_blocks': args['mlp_res'], 'ffn': args['ffn']}
     if args['arch'] == 'mamba':
         extra = {'d_model': args['d_model'], 'expand': args['mamba_expand'], 'state': args['mamba_state']}
+    if args['arch'] == 'event':
+        extra = {'event_hidden': args['event_hidden'], 'event_in': args['event_in']}
     if args.get('vol_scales'):
         extra['vol_scales'] = tuple(float(s) for s in str(args['vol_scales']).replace(',', ' ').split())
         if args.get('vol_only'):

@@ -98,6 +98,26 @@ from src.loops import evaluate, noise_rng_needed, set_seeds, train_windows
 
 
 
+def load_init(model, path: Path, device, dist_loss: str | None) -> None:
+    """Стартовые веса `--init-from` и проверка, что чекпойнт не перекрыл настройки головы.
+
+    Загрузка приносит из чекпойнта и буферы распределительной головы: словарь значений и флаг tilted.
+    Обычный чекпойнт под `--dist-loss tilted` сбросил бы флаг — CE учит q, а прогноз декодируется как из π;
+    tilted-чекпойнт под обычным лоссом — наоборот. Перевод π ↔ q не реализован, поэтому такое сочетание —
+    отказ до обучения, а не тихое расхождение лосса и декодирования. `dist_loss` None — голова не распределительная.
+    """
+    head = model.reg_head if dist_loss is not None else None
+    values = None if head is None else head.values.clone()
+    model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
+    if head is None:
+        return
+    if head.tilted != (dist_loss == 'tilted'):
+        raise SystemExit(f'--init-from {path.name}: голова в чекпойнте {"tilted" if head.tilted else "обычная"}, '
+                         f'а --dist-loss {dist_loss}; перевод π ↔ q не реализован')
+    if not torch.equal(head.values, values):
+        raise SystemExit(f'--init-from {path.name}: словарь значений головы не совпадает со словарём train')
+
+
 def augmented_statistics(model, features, stride: int, limit: int = 64):
     """Среднее и 1/std расширенного входа (сырые + EMA-отклонения) по выборке train.
 
@@ -110,7 +130,9 @@ def augmented_statistics(model, features, stride: int, limit: int = 64):
         for i in range(0, len(features), step):
             device = model.ema_keep.device
             x = torch.from_numpy(np.asarray(features[i], dtype=np.float32)).unsqueeze(0).to(device)
-            wide, _ = model.augment(x, torch.zeros(1, 1, model.ema_width, device=device))
+            # Событийная модель досчитывает к EMA-входу сводку отрезка (`stat_input`).
+            wide = (model.stat_input(x) if hasattr(model, 'stat_input')
+                    else model.augment(x, torch.zeros(1, 1, model.ema_width, device=device))[0])
             pieces.append(wide[0, WARMUP::stride].cpu().numpy())
     rows = np.concatenate(pieces).astype(np.float64)
     std = rows.std(0)
@@ -216,6 +238,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--ffn', type=int, default=256, help='res-* и --mlp-res: ширина FFN до GLU')
     parser.add_argument('--mlp-res', type=int, default=0,
                         help='mlp: residual FFN-блоков после тела (0 — нет)')
+    parser.add_argument('--event-hidden', type=int, default=64,
+                        help='event: ширина LSTM событийной памяти (обновляется только на сменах цен i0)')
+    parser.add_argument('--event-in', type=int, default=32,
+                        help='event: ширина проекции входа событийной LSTM (строка + сводка отрезка)')
     parser.add_argument('--attn-window', type=int, default=0,
                         help='res-*: внимание по окну последних W шагов после RNN (0 — нет)')
     parser.add_argument('--attn-dim', type=int, default=32, help='res-*: ширина ключей/значений внимания')
@@ -434,12 +460,14 @@ def main(argv=None):
             extra['diff_input'] = True
     if args.arch == 'mlp' and args.mlp_res:
         extra = {'res_blocks': args.mlp_res, 'ffn': args.ffn}
+    if args.arch == 'event':
+        extra = {'event_hidden': args.event_hidden, 'event_in': args.event_in}
     if args.diff_input and not args.arch.startswith('res-'):
         raise SystemExit('--diff-input есть только у res-*')
     vol_scales = tuple(float(s) for s in args.vol_scales.replace(',', ' ').split())
     if vol_scales:
-        if args.arch != 'mlp' and not (args.arch.startswith('res-') and args.vol_only):
-            raise SystemExit('--vol-scales: у mlp, у res-* — только с --vol-only')
+        if args.arch not in ('mlp', 'event') and not (args.arch.startswith('res-') and args.vol_only):
+            raise SystemExit('--vol-scales: у mlp и event, у res-* — только с --vol-only')
         extra['vol_scales'] = vol_scales
         if args.vol_only:
             extra['vol_only'] = True
@@ -508,7 +536,7 @@ def main(argv=None):
               + (f', EMA-волатильность {list(vol_scales)}' if vol_scales else '') + ': вход графа '
               f'{model.input_width}, скан сходится с циклом до {scan_gap:.1e}',
               flush=True)
-    if hasattr(model, 'set_input_stats') and model.ema_scales:
+    if hasattr(model, 'set_input_stats') and (model.ema_scales or hasattr(model, 'stat_input')):
         started_stats = time.perf_counter()
         mean, scale, rows = augmented_statistics(model, train_x, args.stats_stride)
         if args.raw_scale:
@@ -572,7 +600,7 @@ def main(argv=None):
               f'{time.perf_counter() - started_stats:.0f} с', flush=True)
     if args.init_from:
         path = Path(__file__).resolve().parent / 'init' / args.init_from
-        model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
+        load_init(model, path, device, args.dist_loss if dist_values is not None else None)
         print(f'старт с весов {path.name}', flush=True)
     if args.drop_inputs:
         dropped = drop_inputs(model, args.drop_inputs)
@@ -841,7 +869,9 @@ def main(argv=None):
         torch.save(state, out / f'{stem}.pt')
         model.cpu()
         export_onnx(model, out / f'{stem}.onnx', torch.device('cpu'))
-        if ema_scales:  # второй граф из тех же весов — только для батчевого скорера
+        # Второй граф из тех же весов — только для батчевого скорера. У событийной памяти LSTM внутри входа:
+        # снаружи не посчитать, valid идёт шаговым графом в ногу (`score_batch` lockstep).
+        if ema_scales and args.arch != 'event':
             export_batch_onnx(model, out / f'{stem}_batch.onnx', torch.device('cpu'))
         if args.arch == 'tcn' or getattr(args, 'attn_window', 0):
             export_tcn_batch_onnx(model, out / f'{stem}_batch.onnx', torch.device('cpu'))

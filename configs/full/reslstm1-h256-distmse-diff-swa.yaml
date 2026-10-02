@@ -1,0 +1,7 @@
+note: "H01, сид 1: W + поток [x, Δx] + SWA с 0.75 хода. Контроль — wnn-reslstm1-h256-distmse-full (тот же сид и порядок батчей; тренер побитово тот же, SWA траекторию не меняет): model_last ↔ model_last, SWA — model_swa ↔ model_last этого прогона"
+extends: reslstm1-h256-distmse.yaml
+slug: wnn-reslstm1-h256-distmse-diff-swa-full
+train:
+  diff_input: true
+  swa_start: 0.75
+  swa_every: 50

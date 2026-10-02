@@ -91,7 +91,9 @@ def stepify(onnx_path: Path) -> bytes:
         dims = value.type.tensor_type.shape.dim
         if len(dims) != 3:
             continue
-        axis = 1 if value.name in hidden_names else 0
+        # Выход-состояние — с осью своего входа: у событийной памяти `next_event_h` — Where поверх Y_h, не сам Y_h.
+        state = value.name[len('next_'):] if value.name.startswith('next_') else value.name
+        axis = 1 if value.name in hidden_names or state in hidden_names else 0
         dims[axis].ClearField('dim_value')
         dims[axis].dim_param = BATCH_DIM
     return model.SerializeToString()

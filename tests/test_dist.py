@@ -93,3 +93,32 @@ def test_checkpoint_without_tilted_flag_loads_as_plain_head():
     fresh.set_tilted(True)
     fresh.load_state_dict(state)
     assert not fresh.tilted and float(fresh.tilted_flag) == 0.0
+
+
+def test_init_from_must_match_head_kind_and_vocabulary(tmp_path):
+    """--init-from не переключает голову молча: обычный чекпойнт под tilted (и наоборот) или чужой словарь — отказ."""
+    import pytest
+    from src.models import build
+    from src.train import load_init
+
+    def model(tilted=False, values=(-2.0, -0.6569, 0.0, 0.4685, 2.0)):
+        torch.manual_seed(4)
+        m = build('res-lstm', hidden=8, layers=1, d_model=6, ffn=8, dist_bins=5)
+        m.reg_head.set_values(torch.tensor(values))
+        m.reg_head.set_tilted(tilted)
+        return m
+
+    torch.save(model().state_dict(), tmp_path / 'plain.pt')
+    torch.save(model(tilted=True).state_dict(), tmp_path / 'tilted.pt')
+    with pytest.raises(SystemExit, match='обычная'):
+        load_init(model(tilted=True), tmp_path / 'plain.pt', 'cpu', 'tilted')
+    with pytest.raises(SystemExit, match='tilted'):
+        load_init(model(), tmp_path / 'tilted.pt', 'cpu', 'ce')
+    with pytest.raises(SystemExit, match='словарь'):
+        load_init(model(values=(-2.0, -0.6569, 0.0, 0.4685, 1.5)), tmp_path / 'plain.pt', 'cpu', 'ce')
+    same = model()
+    load_init(same, tmp_path / 'plain.pt', 'cpu', 'ce')
+    assert not same.reg_head.tilted
+    again = model(tilted=True)
+    load_init(again, tmp_path / 'tilted.pt', 'cpu', 'tilted')
+    assert again.reg_head.tilted

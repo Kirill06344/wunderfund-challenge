@@ -81,9 +81,11 @@ def _rnn(rnn, lstm: bool, parts: list, quant: bool) -> None:
 def member_arrays(model, quant: bool = False) -> tuple[list[int], list[np.ndarray]]:
     """(план без смещения, массивы в порядке чтения)."""
     parts: list[np.ndarray] = []
+    # C получает 112 сырых чисел строки (у residual — ещё поток) и эмбеддингов входа не считает: их ширина
+    # ушла бы в `in` плана, и первый слой читал бы за концом строки.
     if isinstance(model, ResidualStack):
-        if model.ema_scales or model.standardize or model.num_embed:
-            raise ValueError('C-шаг: residual без EMA-входа и стандартизации')
+        if model.ema_scales or model.standardize or model.num_embed or model.a7_embed:
+            raise ValueError('C-шаг: residual без EMA-входа, стандартизации и эмбеддингов входа')
         kind = TYPES[model.cell]
         parts += lin(model.inp.weight, model.inp.bias, quant)
         for i, block in enumerate(model.blocks):
@@ -100,9 +102,9 @@ def member_arrays(model, quant: bool = False) -> tuple[list[int], list[np.ndarra
         plan = [kind, model.inp.in_features, model.inp.out_features, model.hidden,
                 model.blocks[0].up.out_features, v, len(model.blocks), window, dim, int(model.diff_input)]
     elif isinstance(model, RecurrentStack):
-        if (model.ema_scales or model.standardize or model.num_embed or model.side is not None
+        if (model.ema_scales or model.standardize or model.num_embed or model.a7_embed or model.side is not None
                 or model.cell not in TYPES):
-            raise ValueError('C-шаг: стек LSTM/GRU без EMA-входа, стандартизации и боковой ветки')
+            raise ValueError('C-шаг: стек LSTM/GRU без EMA-входа, стандартизации, эмбеддингов входа и боковой ветки')
         for cell in model.cells:
             _rnn(cell, model.cell == 'lstm', parts, quant)
         v = _head(model.reg_head, parts, quant)

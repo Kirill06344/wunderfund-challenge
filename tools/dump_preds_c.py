@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import numpy as np  # noqa: E402
 import pyarrow.parquet as pq  # noqa: E402
 
-from dump_preds import OUT, selection  # noqa: E402
+from dump_preds import OUT, fingerprint, record, selection  # noqa: E402
 from score_batch import read_sequence  # noqa: E402
 from utils import weighted_pearson  # noqa: E402
 
@@ -71,6 +71,9 @@ def main():
     if len(preds) != len(meta['y']):
         raise SystemExit(f'строк {len(preds)} против {len(meta["y"])} в meta.npz')
     np.save(OUT / f'{name}.npy', preds)
+    # Из чего получена выгрузка: файлы кандидата (веса, движок, состав) и meta.npz — `<имя>.json` рядом.
+    source = fingerprint(*sorted(p for p in Path(a.candidate).iterdir() if p.is_file()), OUT / 'meta.npz')
+    record(OUT / f'{name}.npy', {**source, **({'f16_input': True} if a.f16_input else {})})
     y, scored = meta['y'], meta['scored']
 
     def gwp(rows):

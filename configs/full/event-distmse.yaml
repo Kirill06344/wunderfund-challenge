@@ -1,0 +1,9 @@
+note: "H05 на полном train — запускать только после сигнала скрина 2000b/event-distmse: событийная память у Md + SWA. Контроль — wnn-mlp256-distmse-full (тот же сид и порядок): model_last ↔ model_last; в C модели пока нет"
+extends: mlp256-distmse.yaml
+slug: wnn-event-distmse-full
+train:
+  arch: event
+  event_hidden: 64
+  event_in: 32
+  swa_start: 0.75
+  swa_every: 50

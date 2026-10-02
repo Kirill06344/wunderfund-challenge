@@ -43,6 +43,9 @@ SMALL = {
     'mlp-res': dict(arch='mlp', hidden=16, layers=2, ema_scales=(4.0, 16.0), dist_bins=5, res_blocks=2, ffn=8),
     'mlp-vol': dict(arch='mlp', hidden=16, layers=2, ema_scales=(4.0, 16.0), vol_scales=(8.0, 32.0),
                     dist_bins=5),
+    'event': dict(arch='event', hidden=16, layers=2, ema_scales=(4.0, 16.0), dist_bins=5, event_hidden=6,
+                  event_in=4),
+    'event-plain': dict(arch='event', hidden=16, layers=2, event_hidden=6, event_in=4),
 }
 
 

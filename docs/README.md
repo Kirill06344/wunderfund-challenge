@@ -15,6 +15,8 @@
 | вопрос | документ |
 |---|---|
 | что делаем сейчас и дальше | [plan.md](plan.md) |
+| оценка архитектуры, гипотезы и выбор 2000b/full/LB | [hypothesis.md](../hypothesis.md) |
+| статистический протокол эксперимента | [experiment_protocol.md](experiment_protocol.md) |
 | как запустить эксперимент, провалидировать, собрать сабмит | [runbook.md](runbook.md) |
 | что уже измерено (по темам) | [results/](results/README.md) |
 | почему что-то закрыто | [results/closed.md](results/closed.md) |

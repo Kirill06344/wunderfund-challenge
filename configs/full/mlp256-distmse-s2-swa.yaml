@@ -1,0 +1,7 @@
+note: "H02, вторая пара: контроль — Md, сид 2 + SWA (вариант mlp256-distmse-vol-s2-swa)"
+extends: mlp256-distmse.yaml
+slug: wnn-mlp256-distmse-s2-swa-full
+train:
+  seed: 2
+  swa_start: 0.75
+  swa_every: 50

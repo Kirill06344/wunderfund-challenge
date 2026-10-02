@@ -1,0 +1,5 @@
+note: "H01, вторая пара: вариант — W + поток + SWA, сид 2 (контроль reslstm1-h256-distmse-s2-swa)"
+extends: reslstm1-h256-distmse-diff-swa.yaml
+slug: wnn-reslstm1-h256-distmse-diff-s2-swa-full
+train:
+  seed: 2

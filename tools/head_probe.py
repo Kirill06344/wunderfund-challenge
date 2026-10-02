@@ -8,7 +8,7 @@
 по всему словарю и только по значениям инструмента посл. (кратные его тику и клип ±2; инструмент — по меткам,
 оракул). Прогноз — A/B. Печатает GWP участников с маской и без и ансамбль двумя способами: среднее прогнозов
 (как в сабмите) и смесь распределений ΣA/ΣB (вес участника в строке ∝ его B = E|y|). Моменты — в
-`runs/probe/<имя>.npz`, повторный запуск их переиспользует.
+`runs/probe/<имя>.npz`, повторный запуск их переиспользует, если чекпойнт тот же (sha256 в `<имя>.json`).
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ import numpy as np  # noqa: E402
 import pyarrow.parquet as pq  # noqa: E402
 import torch  # noqa: E402
 
-from dump_preds import OUT as PREDS, selection  # noqa: E402
+from dump_preds import OUT as PREDS, cached, fingerprint, record, selection  # noqa: E402
 from reexport import rebuild  # noqa: E402
 from score_batch import read_sequence  # noqa: E402
 
@@ -35,12 +35,17 @@ OUT = ROOT / 'runs' / 'probe'
 SAVE_H = False   # --save-h: моменты идут парой с выходом ствола (для tools/readout_fit.py)
 
 
-def load(spec: str):
+def checkpoint_files(spec: str) -> tuple[Path, Path]:
+    """Веса и training_log.json участника `слаг[:чекпойнт]` (по умолчанию model_last)."""
     slug, _, stem = spec.partition(':')
     folder = ROOT / 'runs' / slug / 'model'
-    log = json.loads((folder / 'training_log.json').read_text())
-    stem = stem or 'model_last'
-    state = torch.load(folder / f'{stem}.pt', map_location='cpu', weights_only=True)
+    return folder / f'{stem or "model_last"}.pt', folder / 'training_log.json'
+
+
+def load(spec: str):
+    weights, log_file = checkpoint_files(spec)
+    log = json.loads(log_file.read_text())
+    state = torch.load(weights, map_location='cpu', weights_only=True)
     model = rebuild(log['args'], state).eval()
     if not hasattr(model.reg_head, 'values'):
         raise SystemExit(f'{spec}: не распределительная голова')
@@ -116,7 +121,8 @@ def main():
         name, _, run = spec.partition('=')
         cache = OUT / f'{name}-{run.replace(":", "__")}-e{a.every}.npz'
         hfile = OUT / f'{name}-{run.replace(":", "__")}-e{a.every}-h.npy'
-        if cache.exists() and (not a.save_h or hfile.exists()):
+        source = fingerprint(*checkpoint_files(run), PREDS / 'meta.npz')
+        if (not a.save_h or hfile.exists()) and cached(cache, source):
             results[name] = np.load(cache)['m']
             continue
         model = load(run)
@@ -134,6 +140,7 @@ def main():
         if a.save_h:
             np.save(hfile, np.concatenate(hs))
         np.savez(cache, m=results[name])
+        record(cache, source)
         print(f'{name}: {len(groups)} посл. готово', flush=True)
     y_clip = np.clip(y, -2, 2)
     print(f'посл. {len(groups)}, строк выгрузки {len(take)}')

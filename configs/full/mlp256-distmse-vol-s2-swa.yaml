@@ -1,0 +1,5 @@
+note: "H02, вторая пара: вариант — Md + волатильность + SWA, сид 2 (контроль mlp256-distmse-s2-swa)"
+extends: mlp256-distmse-vol-swa.yaml
+slug: wnn-mlp256-distmse-vol-s2-swa-full
+train:
+  seed: 2

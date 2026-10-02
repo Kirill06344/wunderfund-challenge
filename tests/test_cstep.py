@@ -136,3 +136,12 @@ def test_c_step_int8_weights_close_to_torch(tmp_path):
     got = np.stack([engine.step(row).copy() for row in features[0]])
     assert np.abs(got - expected).max() < 0.02
     assert np.corrcoef(got.ravel(), expected.ravel())[0, 1] > 0.999
+
+
+@pytest.mark.parametrize('arch, extra', [('res-lstm', dict(d_model=6, ffn=8)), ('lstm', {})])
+def test_export_refuses_input_embedding(arch, extra):
+    """C получает 112 сырых чисел и эмбеддинг a7 не считает: план с шириной входа 116 читал бы за концом строки."""
+    model = build(arch, hidden=8, layers=1, a7_embed=4, a7_count=3, dist_bins=5, **extra)
+    model.reg_head.set_values(torch.tensor([-2.0, -0.5, 0.0, 0.7, 2.0]))
+    with pytest.raises(ValueError, match='эмбеддингов входа'):
+        export([model.eval()], [1.0])

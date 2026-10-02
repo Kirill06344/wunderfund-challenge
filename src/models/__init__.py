@@ -8,13 +8,14 @@ from __future__ import annotations
 
 from .base import N_FEATURES, N_TARGETS, DistHead, MultiHead, SplitHead, StackBase
 from .recurrent import CELLS, RecurrentStack
+from .event import EventStack
 from .mamba import MambaStack
 from .mlp import MLPStack
 from .residual import ResidualStack
 from .ssm import SSMStack, diagonal_scan
 from .tcn import TCNStack, ZeroStateWrapper
 
-ARCHITECTURES = ('gru', 'lstm', 'milstm', 'ssm', 'ssm-lstm', 'tcn', 'res-lstm', 'res-gru', 'mlp', 'mamba')
+ARCHITECTURES = ('gru', 'lstm', 'milstm', 'ssm', 'ssm-lstm', 'tcn', 'res-lstm', 'res-gru', 'mlp', 'mamba', 'event')
 
 
 def build(arch: str, hidden: int, layers: int, standardize: bool = False,
@@ -34,6 +35,12 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
         if standardize or ema_scales or head_hidden or dropout or num_embed or a7_embed or side_mlp or heads > 1:
             raise ValueError('mamba: только --d-model, --layers, --mamba-expand, --mamba-state, --dist')
         return MambaStack(layers=layers, dist_bins=dist_bins, **extra)
+    if arch == 'event':
+        if standardize or head_hidden or dropout or num_embed or a7_embed or side_mlp or heads > 1 \
+                or set(extra) - {'vol_scales', 'event_hidden', 'event_in'}:
+            raise ValueError('event: только --hidden, --layers, --ema-scales, --vol-scales, --event-hidden, '
+                             '--event-in, --dist')
+        return EventStack(hidden=hidden, layers=layers, ema_scales=ema_scales, dist_bins=dist_bins, **extra)
     if side_mlp or heads > 1 or (dist_bins and not arch.startswith('res-') and arch != 'mlp'):
         raise ValueError(f'{arch}: --side-mlp и --heads есть только у gru/lstm/milstm, --dist — ещё у res-* и mlp')
     if arch == 'mlp':
@@ -64,6 +71,6 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
     raise ValueError(f'неизвестная архитектура {arch!r}, есть {ARCHITECTURES}')
 
 
-__all__ = ['ARCHITECTURES', 'MambaStack', 'MLPStack', 'N_FEATURES', 'N_TARGETS', 'RecurrentStack', 'ResidualStack',
+__all__ = ['ARCHITECTURES', 'EventStack', 'MambaStack', 'MLPStack', 'N_FEATURES', 'N_TARGETS', 'RecurrentStack', 'ResidualStack',
            'SSMStack', 'SplitHead', 'StackBase', 'TCNStack', 'ZeroStateWrapper', 'build',
            'diagonal_scan']

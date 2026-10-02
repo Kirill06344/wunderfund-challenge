@@ -1,0 +1,9 @@
+note: "H05: событийная память у Md — LSTM-64 обновляется только на сменах цен i0, MLP 256×64 на каждой строке видит сырые + EMA 8/28/150/1250 (как Md), Δx, сводку текущего отрезка (x − x_события, Σ|Δx|, возраст) и состояние событий. Пара — wnn-mlp-2000-256-distmse-fh (тот же сид и порядок батчей). SWA бесплатно, сравнение — model_last"
+extends: mlp256-distmse.yaml
+slug: wnn-event-2000-256-distmse
+train:
+  arch: event
+  event_hidden: 64
+  event_in: 32
+  swa_start: 0.75
+  swa_every: 50

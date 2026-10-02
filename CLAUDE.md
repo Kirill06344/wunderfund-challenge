@@ -5,6 +5,10 @@
 [docs/pitfalls.md](docs/pitfalls.md), вендорское — `docs/vendor/`, `METRIC.md`, `utils.py`.
 **Здесь только стабильная постановка**, в пределах ~150 строк: текущее — в `plan.md`, числа — в `results/`.
 
+Реестр гипотез и оценка архитектуры — [hypothesis.md](hypothesis.md). Для ML-аудита и выбора следующего опыта
+читать [.claude/skills/connectome-research/SKILL.md](.claude/skills/connectome-research/SKILL.md), перед запуском —
+[experiment-discipline](.claude/skills/experiment-discipline/SKILL.md). Эти файлы доступны агентам через репозиторий.
+
 ## Задача
 
 Предсказать `t0`, `t1` — два анонимных индикатора будущего движения цены инструмента `i0` — по 112 признакам
@@ -107,7 +111,7 @@ GPU-квота 0 везде, не путь.
 | `configs/` | один YAML — один прогон: `base/`, скрины на подвыборке `2000b/`, полный train `full/` |
 | `tests/` | pytest-гейт перед каждым ядром: причинность, экспорт, C против torch, метрика, конфиги |
 | `submission/` | `solution_c.py` + `cstep.c` — сабмит на C; `solution.py`, `solution_ens.py` — ONNX-путь |
-| `tools/` | Kaggle: `make_subset`, `kaggle_upload`, `kaggle_train`; оценка: `export_c` (`слаг[:чекпойнт]`, `--int8`), `dump_preds_c` / `dump_preds`, `half_eval`, `blend_weights`, `ensemble_combos`, `score_batch`; сабмит: `bench_latency`, `make_submission` (проверки из распакованного ZIP); запись: `collect_result` |
+| `tools/` | Kaggle: `make_subset`, `kaggle_upload`, `kaggle_train`; оценка: `export_c` (`слаг[:чекпойнт]`, `--int8`), `dump_preds_c` / `dump_preds`, `half_eval`, `blend_weights`, `ensemble_combos`, `score_batch`; сабмит: `bench_latency`, `make_submission` (проверки из распакованного ZIP); запись: `collect_result`; аудит: `hypothesis_audit`, `trainer_equiv`, `tbptt_bias` |
 | `scripts/01…04` | цикл ONNX-пути: подвыборка → обучение → valid → кандидат |
 | `runs/`, `data/` | прогоны, кандидаты, архивы, выгрузки прогнозов, очереди; подвыборки — в git не попадают |
 
@@ -145,10 +149,10 @@ GPU-квота 0 везде, не путь.
 - **LB ≈ valid × 0.956** (полный train 0.955–0.959, подвыборка 2000b — до 0.961): кандидатов сравниваем локально.
   На LB не переносятся «подгоночные» приросты (дистилляция, выбор эпохи) и эффекты 2000b без проверки на полном
   train (мягкий вес по маске: +0.0029 на 2000b, −0.0010 на полном).
-- **Шум:** сиды полного train расходятся до 0.004 valid (σ ≈ 0.002), сид на LB — 0.0017. Разница < ~0.003 на
-  valid — «не отличимо», а не «закрыто».
-- **Упираемся в смещение, а не в разброс:** прогнозы наших моделей коррелируют на 0.97–0.98, ансамбль даёт
-  +0.001…+0.002. Главный запас — крупнотиковый инструмент (u = 0.657: 48% веса метрики, GWP внутри 0.435).
+- **Сиды** полного train расходятся до 0.004 valid (σ ≈ 0.002). Решения — по парному bootstrap посл. и повторам
+  seed, не единому порогу 0.003: [протокол](docs/experiment_protocol.md).
+- **Ансамбль похожих моделей** даёт +0.001…+0.002; высокая корреляция остатков не отделяет смещение от общего
+  шума. Крупный тик: 48% дисперсии y, GWP 0.435; резерв проверять также у остальных классов ([hypothesis](hypothesis.md)).
 - **Рецепт полного прогона:** residual-блоки (LSTM/GRU) или MLP + распределительная голова с wMSE, перевеска посл.
   по `std a6`, SWA с 75% хода (`swa_start: 0.75`); в сабмит — C int8, участники поровну.
 

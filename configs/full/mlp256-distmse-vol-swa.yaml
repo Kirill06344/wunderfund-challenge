@@ -1,0 +1,6 @@
+note: "H02, сид 1: Md + EMA-волатильность 150/1250 + SWA с 0.75 хода. Контроль — wnn-mlp256-distmse-full (тот же сид и порядок; тренер побитово тот же): model_last ↔ model_last, SWA — model_swa ↔ model_last этого прогона"
+extends: mlp256-distmse-vol.yaml
+slug: wnn-mlp256-distmse-vol-swa-full
+train:
+  swa_start: 0.75
+  swa_every: 50
