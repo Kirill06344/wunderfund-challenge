@@ -161,6 +161,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--burn-in', type=int, default=200,
                         help='--window: первые шагов окна только разгоняют состояние, в лосс не идут')
     parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--data-seed', type=int, default=None,
+                        help='сид порядка посл. в батчах; по умолчанию --seed. Отдельно от него --seed '
+                             'задаёт только инициализацию весов (H08: init × order)')
     parser.add_argument('--arch', choices=ARCHITECTURES, default='gru',
                         help='архитектура из реестра src/models')
     parser.add_argument('--hidden', type=int, default=HIDDEN, help='ширина слоя')
@@ -262,6 +265,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help='--dist: кросс-энтропия по корзинам, порядковый лосс (V − 1 порогов «y > v») или '
                              'tilted — CE с весом строки |y| по ненулевым корзинам: голова учит сразу q ∝ |v|·π '
                              'и декодирует Σq·v (тот же оптимум взвешенного Пирсона, другая мера обучения)')
+    parser.add_argument('--dist-regime', action='store_true',
+                        help='--dist (res-*): совместная голова H07 — gate режима (ход вверх / вниз / нет) и '
+                             'условные распределения сторон; лосс — совместное −log P(r) − Σ log π_rk(y_k), '
+                             'прогноз — тот же декодер по маргинали Σ_r P(r)·π_rk')
     parser.add_argument('--tail-merge', action='store_true',
                         help='короткий хвост посл. (20 000 = 39·512 + 32) — в предыдущий чанк, а не отдельным '
                              'шагом оптимизатора: иначе каждая его строка весит в чанк/32 = 16 раз больше')
@@ -496,6 +503,10 @@ def main(argv=None):
             raise SystemExit('--dist собран только для базового лосса без окон, aux и gcorr')
         dist_values = target_vocabulary(train_y)
         extra['dist_bins'] = len(dist_values)
+        if args.dist_regime:
+            if not args.arch.startswith('res-') or args.dist_loss != 'ce' or args.loss_norm != 'chunk':
+                raise SystemExit('--dist-regime собран только для res-* с --dist-loss ce и --loss-norm chunk')
+            extra['dist_regime'] = True
         print(f'распределительная голова: {len(dist_values)} значений таргета '
               f'({dist_values.min():.3f}…{dist_values.max():.3f}), '
               f'+ weighted MSE × {args.dist_mse}', flush=True)
@@ -514,6 +525,8 @@ def main(argv=None):
             nonzero_rank = (torch.cumsum(nonzero.long(), 0) - 1).clamp_min(0)
     elif args.dist_loss == 'tilted':
         raise SystemExit('--dist-loss tilted — только с --dist')
+    elif args.dist_regime:
+        raise SystemExit('--dist-regime — только с --dist')
     if args.num_embed:
         lo, inv, rows = embedding_stats(train_x, model.embed_kind, model.embed_stat_rows,
                                         args.stats_stride)
@@ -669,7 +682,7 @@ def main(argv=None):
           f'({", ".join(model.state_names())})', flush=True)
     print(f'параметров: {parameters}', flush=True)
 
-    rng = np.random.default_rng(args.seed)
+    rng = np.random.default_rng(args.seed if args.data_seed is None else args.data_seed)
     # Отдельный генератор: шум не должен сдвигать выборку из общего потока,
     # иначе прогон с шумом отличается от контроля ещё и порядком батчей.
     noise_rng = (torch.Generator(device=device).manual_seed(args.seed)
@@ -772,22 +785,41 @@ def main(argv=None):
                                 rows = rows * label.abs()   # q ∝ |v|·π: вес строки |y|, нули не учат
                             target_idx = torch.bucketize(label.contiguous(), dist_mids)
                             ce = 0.0
-                            for j, logit in enumerate(model.reg_head.last_logits):
-                                if args.dist_loss == 'ordinal':
-                                    per_row = ordinal_nll(logit.reshape(-1, logit.shape[-1]).float(),
-                                                          target_idx[..., j].reshape(-1))
-                                elif args.dist_loss == 'tilted':
-                                    per_row = torch.nn.functional.cross_entropy(
-                                        logit[..., nonzero].reshape(-1, int(nonzero.sum())).float(),
-                                        nonzero_rank[target_idx[..., j]].reshape(-1), reduction='none')
-                                else:
-                                    per_row = torch.nn.functional.cross_entropy(
-                                        logit.reshape(-1, logit.shape[-1]).float(),
-                                        target_idx[..., j].reshape(-1), reduction='none')
-                                norm = (rows[..., j].sum().clamp_min(1e-9) if loss_norm is None
-                                        else loss_norm['tilted' if args.dist_loss == 'tilted' else 'ce'][j])
-                                ce = ce + (per_row * rows[..., j].reshape(-1)).sum() / norm
-                            loss = ce / len(model.reg_head.last_logits) + args.dist_mse * loss
+                            if args.dist_regime:
+                                # Совместное NLL пары: gate по режиму и условная CE каждой стороны в своём
+                                # режиме; вес строки — как у CE маргиналей (все строки после warm-up).
+                                gate, cond = model.reg_head.last_logits
+                                regime = model.reg_head.regime_index(target_idx)
+                                w = rows[..., 0].reshape(-1)
+                                norm = w.sum().clamp_min(1e-9)
+                                ce = (torch.nn.functional.cross_entropy(
+                                    gate.reshape(-1, gate.shape[-1]).float(), regime.reshape(-1),
+                                    reduction='none') * w).sum() / norm
+                                for k in range(len(cond[0])):
+                                    picked = torch.stack([cond[r][k] for r in range(len(cond))], -2)
+                                    picked = torch.gather(picked, -2, regime[..., None, None].expand(
+                                        *regime.shape, 1, picked.shape[-1])).squeeze(-2)
+                                    ce = ce + (torch.nn.functional.cross_entropy(
+                                        picked.reshape(-1, picked.shape[-1]).float(),
+                                        target_idx[..., k].reshape(-1), reduction='none') * w).sum() / norm
+                                loss = ce / len(cond[0]) + args.dist_mse * loss
+                            else:
+                                for j, logit in enumerate(model.reg_head.last_logits):
+                                    if args.dist_loss == 'ordinal':
+                                        per_row = ordinal_nll(logit.reshape(-1, logit.shape[-1]).float(),
+                                                              target_idx[..., j].reshape(-1))
+                                    elif args.dist_loss == 'tilted':
+                                        per_row = torch.nn.functional.cross_entropy(
+                                            logit[..., nonzero].reshape(-1, int(nonzero.sum())).float(),
+                                            nonzero_rank[target_idx[..., j]].reshape(-1), reduction='none')
+                                    else:
+                                        per_row = torch.nn.functional.cross_entropy(
+                                            logit.reshape(-1, logit.shape[-1]).float(),
+                                            target_idx[..., j].reshape(-1), reduction='none')
+                                    norm = (rows[..., j].sum().clamp_min(1e-9) if loss_norm is None
+                                            else loss_norm['tilted' if args.dist_loss == 'tilted' else 'ce'][j])
+                                    ce = ce + (per_row * rows[..., j].reshape(-1)).sum() / norm
+                                loss = ce / len(model.reg_head.last_logits) + args.dist_mse * loss
                     if gcorr is not None:
                         loss = loss + args.gcorr_weight * gcorr(prediction, label, weight)
                     if horizons:

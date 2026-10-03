@@ -1,0 +1,9 @@
+note: "H07, сид 1: B3-d96 с совместной головой (gate режима + условные распределения сторон, совместное NLL) + SWA. Контроль — wnn-reslstm3-d96-distmse-full (D: тот же сид, порядок и инициализация ствола; тренер побитово тот же): model_last ↔ model_last, в пятёрке вместо D; SWA — model_swa ↔ model_last этого прогона"
+extends: reslstm3-d96-distmse.yaml
+slug: wnn-reslstm3-d96-distmse-regime-swa-full
+kaggle:
+  timeout_minutes: 360
+train:
+  dist_regime: true
+  swa_start: 0.75
+  swa_every: 50

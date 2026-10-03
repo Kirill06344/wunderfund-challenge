@@ -1,0 +1,10 @@
+note: "H08, init × order: B3-d96, веса сида 1, порядок посл. сида 2 (+ SWA, траекторию не меняет). Клетки (1,1) и (2,2) — старые wnn-reslstm3-d96-distmse-full / -s2-full (код 265ce170, тренер побитово тот же). Сравнение model_last ↔ model_last"
+extends: reslstm3-d96-distmse.yaml
+slug: wnn-reslstm3-d96-distmse-i1o2-swa-full
+kaggle:
+  timeout_minutes: 360
+train:
+  seed: 1
+  data_seed: 2
+  swa_start: 0.75
+  swa_every: 50

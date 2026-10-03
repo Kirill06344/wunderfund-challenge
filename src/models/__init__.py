@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from .base import N_FEATURES, N_TARGETS, DistHead, MultiHead, SplitHead, StackBase
+from .base import N_FEATURES, N_TARGETS, DistHead, MultiHead, RegimeDistHead, SplitHead, StackBase
 from .recurrent import CELLS, RecurrentStack
 from .event import EventStack
 from .mamba import MambaStack
@@ -72,5 +72,5 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
 
 
 __all__ = ['ARCHITECTURES', 'EventStack', 'MambaStack', 'MLPStack', 'N_FEATURES', 'N_TARGETS', 'RecurrentStack', 'ResidualStack',
-           'SSMStack', 'SplitHead', 'StackBase', 'TCNStack', 'ZeroStateWrapper', 'build',
+           'RegimeDistHead', 'SSMStack', 'SplitHead', 'StackBase', 'TCNStack', 'ZeroStateWrapper', 'build',
            'diagonal_scan']

@@ -251,10 +251,13 @@ def wait(kernel: str, poll: int, timeout_minutes: int, token: str | None,
     стартовали сразу после удаления и повторной отправки. Два слота у нас
     никогда не заняты больше чем двумя своими запусками, так что долгий QUEUED —
     зависание, а не очередь; повтор стоит только места в очереди.
+
+    Срок — по `time.monotonic()`: в Linux эти часы стоят, пока ноутбук спит. По настенным часам ночью 03.10
+    ожидание после пробуждения сразу сдалось, хотя ядра к тому времени уже были COMPLETE.
     """
-    deadline = time.time() + timeout_minutes * 60
+    deadline = time.monotonic() + timeout_minutes * 60
     last, queued_since, retries = '', None, 0
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         status = run('kernels', 'status', kernel, check=False, token=token).strip()
         if status != last:
             print(f'[{time.strftime("%H:%M:%S")}] {status}', flush=True)
@@ -263,9 +266,9 @@ def wait(kernel: str, poll: int, timeout_minutes: int, token: str | None,
         if finished(lowered):
             return status
         if lowered == 'queued':
-            queued_since = queued_since or time.time()
+            queued_since = queued_since or time.monotonic()
             if (requeue and requeue_minutes and retries < 2
-                    and time.time() - queued_since > requeue_minutes * 60):
+                    and time.monotonic() - queued_since > requeue_minutes * 60):
                 retries += 1
                 print(f'[{time.strftime("%H:%M:%S")}] QUEUED дольше {requeue_minutes} мин — '
                       f'удаляю и отправляю заново (попытка {retries})', flush=True)

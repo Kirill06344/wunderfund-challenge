@@ -168,6 +168,64 @@ class FusedDistHead(nn.Module):
         return torch.cat([torch.matmul(torch.softmax(h(out), -1), self.values) for h in self.heads], -1)
 
 
+# Режимы пары (docs/results/data.md, «три режима»): ход вверх t0 > 0, ход вниз t1 > 0, хода нет — обе ≤ 0.
+# Обе стороны > 0 в train не встречаются ни разу. Носитель условного распределения стороны k в режиме r:
+# True — только v > 0, False — только v ≤ 0. Режим определён знаком меток, поэтому это определение, а не модель.
+REGIME_POSITIVE = ((True, False), (False, True), (False, False))
+
+
+class RegimeDistHead(nn.Module):
+    """Совместная голова (H07): общий gate режима и условные распределения сторон внутри режима.
+
+    P(r | h) — softmax на 3 режима; π_rk(v | h) — softmax по корзинам словаря, ограниченный носителем режима
+    (REGIME_POSITIVE). Маргиналь стороны π_k = Σ_r P(r)·π_rk, прогноз — тот же оптимум взвешенного Пирсона, что
+    у DistHead: Σπ_k·|v|·v / Σπ_k·|v|. Знаменатели складываются по режимам до деления, а не уже декодированные
+    условные средние по P(r). Маргиналь может быть любой с P(t0 > 0) + P(t1 > 0) ≤ 1 — это верно в данных,
+    так что ограничения на прогноз голова не вносит; меняется обучение: лосс — совместное
+    −log P(r) − log π_r0(y0) − log π_r1(y1), gate учат все строки, а не две маргинали по отдельности.
+    """
+
+    def __init__(self, hidden: int, bins: int):
+        super().__init__()
+        self.gate = nn.Linear(hidden, len(REGIME_POSITIVE))
+        self.heads = nn.ModuleList(nn.Linear(hidden, bins)
+                                   for _ in range(len(REGIME_POSITIVE) * N_TARGETS))   # индекс r·2 + k
+        self.register_buffer('values', torch.zeros(bins))
+        self.register_buffer('support', torch.zeros(len(REGIME_POSITIVE), N_TARGETS, bins))   # 0 / −1e9
+        self.last_logits = None
+
+    def set_values(self, values) -> None:
+        with torch.no_grad():
+            self.values.copy_(torch.as_tensor(values, dtype=torch.float32))
+            positive = self.values > 0
+            for r, sides in enumerate(REGIME_POSITIVE):
+                for k, pos in enumerate(sides):
+                    keep = positive if pos else ~positive
+                    self.support[r, k] = torch.where(keep, 0.0, -1e9)
+
+    def regime_index(self, label_bins):
+        """Номер режима по корзинам меток (…, 2) — по знаку значения словаря, как маска носителя."""
+        up = self.values[label_bins[..., 0]] > 0
+        down = self.values[label_bins[..., 1]] > 0
+        return torch.where(up, 0, torch.where(down, 1, 2))
+
+    def forward(self, out):
+        gate = self.gate(out)
+        cond = [[self.heads[r * N_TARGETS + k](out) + self.support[r, k] for k in range(N_TARGETS)]
+                for r in range(len(REGIME_POSITIVE))]
+        if self.training:
+            self.last_logits = (gate, cond)
+        regime = torch.softmax(gate, -1)
+        weight = self.values.abs().unsqueeze(-1)                       # (V, 1): |v|
+        moment = (self.values.abs() * self.values).unsqueeze(-1)       # (V, 1): |v|·v
+        preds = []
+        for k in range(N_TARGETS):
+            marginal = sum(regime[..., r:r + 1] * torch.softmax(cond[r][k], -1)
+                           for r in range(len(REGIME_POSITIVE)))
+            preds.append(torch.matmul(marginal, moment) / (torch.matmul(marginal, weight) + 1e-6))
+        return torch.cat(preds, -1)
+
+
 class StackBase(nn.Module):
     """Входной конвейер плюс контракт состояний. Сама сеть — в наследнике."""
 

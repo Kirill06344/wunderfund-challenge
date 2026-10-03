@@ -52,7 +52,8 @@ def lin(weight, bias, quant: bool) -> list[np.ndarray]:
 
 def _head(head, parts: list, quant: bool) -> int:
     if not isinstance(head, DistHead):
-        raise ValueError('C-шаг поддерживает только распределительную голову')
+        raise ValueError('C-шаг поддерживает только распределительную голову DistHead '
+                         '(совместная голова H07 — пока только ONNX)')
     fused = FusedDistHead(head)
     parts.append(_np(fused.values))
     for layer in fused.heads:

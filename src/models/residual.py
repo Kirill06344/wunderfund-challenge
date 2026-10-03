@@ -22,7 +22,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-from .base import DistHead, N_TARGETS, StackBase
+from .base import DistHead, N_TARGETS, RegimeDistHead, StackBase
 from .recurrent import CELLS
 
 
@@ -136,7 +136,8 @@ class ResidualStack(StackBase):
                  d_model: int = 64, ffn: int = 256, standardize: bool = False,
                  num_embed: str = '', a7_embed: int = 0, a7_count: int = 0, dist_bins: int = 0,
                  attn_window: int = 0, attn_dim: int = 32, diff_input: bool = False,
-                 ema_scales: tuple = (), vol_scales: tuple = (), vol_only: bool = False):
+                 ema_scales: tuple = (), vol_scales: tuple = (), vol_only: bool = False,
+                 dist_regime: bool = False):
         if cell not in CELLS:
             raise ValueError(f'неизвестная ячейка {cell!r}')
         if ffn % 2:
@@ -151,7 +152,11 @@ class ResidualStack(StackBase):
         self.blocks = nn.ModuleList(ResidualBlock(cell, d_model, hidden, ffn)
                                     for _ in range(layers))
         # Распределительная голова (--dist) — та же, что у RecurrentStack; иначе прежний Linear.
-        self.reg_head = DistHead(d_model, dist_bins) if dist_bins else nn.Linear(d_model, N_TARGETS)
+        # --dist-regime (H07): gate режима + условные распределения; ствол до неё — та же выборка из RNG.
+        if dist_regime and not dist_bins:
+            raise ValueError('--dist-regime — только с --dist')
+        self.reg_head = (RegimeDistHead(d_model, dist_bins) if dist_regime
+                         else DistHead(d_model, dist_bins) if dist_bins else nn.Linear(d_model, N_TARGETS))
         self.build_embeddings(a7_count)
         # Последними: без внимания выборка из RNG та же, что до его появления.
         self.attn_window = attn_window
