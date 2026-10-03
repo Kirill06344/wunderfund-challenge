@@ -16,6 +16,7 @@
 |---|---|
 | что делаем сейчас и дальше | [plan.md](plan.md) |
 | оценка архитектуры, гипотезы и выбор 2000b/full/LB | [hypothesis.md](../hypothesis.md) |
+| пересмотр очереди после H07: H19, H09, H14 | [research-2026-10-04.md](research-2026-10-04.md) |
 | статистический протокол эксперимента | [experiment_protocol.md](experiment_protocol.md) |
 | как запустить эксперимент, провалидировать, собрать сабмит | [runbook.md](runbook.md) |
 | что уже измерено (по темам) | [results/](results/README.md) |
