@@ -1,0 +1,7 @@
+note: "H07, сид 2: совместная голова режимов на B3-d96 + SWA — второй сид гипотезы; сравнение с распределением сидов контроля, а не с одним D"
+extends: reslstm3-d96-distmse-regime-swa.yaml
+slug: wnn-reslstm3-d96-distmse-regime-s2-swa-full
+kaggle:
+  timeout_minutes: 600
+train:
+  seed: 2

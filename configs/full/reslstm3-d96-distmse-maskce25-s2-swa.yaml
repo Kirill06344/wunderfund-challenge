@@ -1,0 +1,7 @@
+note: "H14, сид 2: q-вес только в CE (floor 0.25) на B3-d96 + SWA — второй сид гипотезы; сравнение с распределением сидов контроля, а не с одним D"
+extends: reslstm3-d96-distmse-maskce25-swa.yaml
+slug: wnn-reslstm3-d96-distmse-maskce25-s2-swa-full
+kaggle:
+  timeout_minutes: 600
+train:
+  seed: 2

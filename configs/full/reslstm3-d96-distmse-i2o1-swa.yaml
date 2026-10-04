@@ -2,7 +2,7 @@ note: "H08, init × order: B3-d96, веса сида 2, порядок посл.
 extends: reslstm3-d96-distmse.yaml
 slug: wnn-reslstm3-d96-distmse-i2o1-swa-full
 kaggle:
-  timeout_minutes: 360
+  timeout_minutes: 600
 train:
   seed: 2
   data_seed: 1

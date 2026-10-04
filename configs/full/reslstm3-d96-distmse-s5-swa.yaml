@@ -1,0 +1,9 @@
+note: "Распределение сидов рецепта D (04.10): B3-d96, сид 5 (веса и порядок), + SWA. Вместе с сидами 1–3 и клетками H08 — контроль для гипотез вместо одного D (сид 1 оказался удачным: +0.0017 к среднему трёх сидов)"
+extends: reslstm3-d96-distmse.yaml
+slug: wnn-reslstm3-d96-distmse-s5-swa-full
+kaggle:
+  timeout_minutes: 600
+train:
+  seed: 5
+  swa_start: 0.75
+  swa_every: 50
