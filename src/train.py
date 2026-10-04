@@ -269,6 +269,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help='--dist (res-*): совместная голова H07 — gate режима (ход вверх / вниз / нет) и '
                              'условные распределения сторон; лосс — совместное −log P(r) − Σ log π_rk(y_k), '
                              'прогноз — тот же декодер по маргинали Σ_r P(r)·π_rk')
+    parser.add_argument('--replay', type=int, default=0,
+                        help='H04: перед каждым чанком заново проиграть столько предыдущих строк (кратно --chunk) из '
+                             'сохранённого состояния на начале префикса — состояние на границе от текущих весов; '
+                             'лосс только новых строк, шагов оптимизатора столько же')
+    parser.add_argument('--replay-grad', action='store_true',
+                        help='--replay: градиент и через префикс (длиннее горизонт BPTT); без флага префикс без градиента')
     parser.add_argument('--tail-merge', action='store_true',
                         help='короткий хвост посл. (20 000 = 39·512 + 32) — в предыдущий чанк, а не отдельным '
                              'шагом оптимизатора: иначе каждая его строка весит в чанк/32 = 16 раз больше')
@@ -630,6 +636,15 @@ def main(argv=None):
         del bounds[-2]
     chunk_bounds = list(zip(bounds[:-1], bounds[1:]))
     chunks_per_batch = len(chunk_bounds)
+    replay_chunks = 0
+    if args.replay or args.replay_grad:
+        if args.replay <= 0 or args.replay % args.chunk:
+            raise SystemExit('--replay — положительное, кратное --chunk; --replay-grad — только с ним')
+        if args.window or args.input_noise > 0 or args.level_shift > 0:
+            raise SystemExit('--replay не совмещается с --window, --input-noise, --level-shift')
+        replay_chunks = args.replay // args.chunk
+        print(f'replay: {args.replay} строк перед чанком ({replay_chunks} чанк.), '
+              f'{"с градиентом" if args.replay_grad else "без градиента"} через префикс', flush=True)
     loss_norm = None
     if args.loss_norm == 'global':
         # Знаменатель чанка Σw зависит от того, насколько бурный этот кусок у этих 32 посл.: тихие куски
@@ -737,7 +752,18 @@ def main(argv=None):
             if level_rng is not None:  # один сдвиг на посл. — на все её чанки
                 level = level_sigma * torch.randn((x.shape[0], 1, x.shape[2]), generator=level_rng,
                                                   device=device, dtype=torch.float32)
+            starts = []   # --replay: detached-состояние на начале каждого чанка (от весов своего шага)
             for at, end in chunk_bounds:
+                if replay_chunks:
+                    j = len(starts) - replay_chunks
+                    r0 = chunk_bounds[j][0] if j >= 0 else 0
+                    hiddens = starts[j] if j >= 0 else model.zero_state(x.shape[0], device)
+                    if r0 < at:
+                        prefix = x[:, r0:at].to(device)
+                        with torch.set_grad_enabled(args.replay_grad), \
+                                torch.autocast(device_type=device.type, dtype=torch.float16, enabled=args.amp):
+                            _, *hiddens = model(prefix, *hiddens)
+                    starts.append([h.detach() for h in hiddens])
                 piece = x[:, at:end].to(device)
                 if level is not None:
                     piece = piece + level

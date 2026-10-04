@@ -1,0 +1,10 @@
+note: "H04, проверка работоспособности, цены и памяти на T4: B3-d96 2000b + replay 512 с градиентом. Пара — wnn-res-2000-b3-l96-d96-distmse (тот же сид, порядок, инициализация). SWA бесплатно, сравнение model_last"
+extends: res3-distmse-d96.yaml
+slug: wnn-res-2000-b3-l96-d96-distmse-replay512
+kaggle:
+  timeout_minutes: 180
+train:
+  replay: 512
+  replay_grad: true
+  swa_start: 0.75
+  swa_every: 50

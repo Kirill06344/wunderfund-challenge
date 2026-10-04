@@ -1,0 +1,9 @@
+note: "H04, сид 1, разделение механизма: replay 512 без градиента через префикс — только состояние на границе от текущих весов (без длинного BPTT). + SWA. Контроль — D, model_last ↔ model_last; пара к replay512 с градиентом"
+extends: reslstm3-d96-distmse.yaml
+slug: wnn-reslstm3-d96-distmse-replay512ng-swa-full
+kaggle:
+  timeout_minutes: 600
+train:
+  replay: 512
+  swa_start: 0.75
+  swa_every: 50

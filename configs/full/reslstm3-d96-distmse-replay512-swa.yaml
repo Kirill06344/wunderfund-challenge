@@ -1,0 +1,10 @@
+note: "H04, сид 1: B3-d96 + перекрывающийся TBPTT — перед каждым чанком 512 предыдущих строк заново из состояния на начале префикса, градиент и через префикс (горизонт BPTT 512…1023), лосс только новых строк, шагов оптимизатора столько же. + SWA. Контроль — wnn-reslstm3-d96-distmse-full (D: тот же сид, порядок и инициализация; тренер побитово тот же): model_last ↔ model_last, в пятёрке вместо D"
+extends: reslstm3-d96-distmse.yaml
+slug: wnn-reslstm3-d96-distmse-replay512-swa-full
+kaggle:
+  timeout_minutes: 720
+train:
+  replay: 512
+  replay_grad: true
+  swa_start: 0.75
+  swa_every: 50
