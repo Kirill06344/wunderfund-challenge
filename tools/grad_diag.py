@@ -248,6 +248,84 @@ def full_valid(model, params, a, started):
     print(f'\n{report["minutes"]:.1f} мин, {path}')
 
 
+def ce_variants(model, params, n_block, a, started):
+    """H14, разделение факторов: CE, sw·CE, q·CE, sw·q·CE против CE по настоящей маске (S) на одних и тех же нечётных
+    посл. valid (q их не видел). Только CE-части, 16 групп посл., cos половин из 8 групп; отдельно — весь вектор,
+    последний блок, голова. sw — вес посл. по рангу std a6 среди всех посл. valid, как в обучении."""
+    from mask_model import MaskNet, predict
+    qnet = MaskNet()
+    qnet.load_state_dict(torch.load(ROOT / a.mask_model, map_location='cpu', weights_only=True))
+    pv = pq.ParquetFile(ROOT / 'datasets' / 'valid.parquet')
+    n = pv.num_row_groups
+    vols = np.array([pv.read_row_group(g, columns=[FEATURE_COLUMNS[A6]])[0].to_numpy()[WARMUP:].std() for g in range(n)])
+    sw_all = rank_weights(vols)
+    odd = np.arange(1, n, 2)
+    if a.limit:
+        odd = odd[:a.limit]
+    groups_of = np.random.default_rng(20261004).permutation(len(odd)) % 16
+    names = ['ce', 'ce_sw', 'ce_q', 'ce_swq', 'ce_S']
+    dim = sum(p.numel() for p in params)
+    acc = np.zeros((16, len(names), dim))
+    values = model.reg_head.values
+    mids = (values[1:] + values[:-1]) / 2
+    for i, (g, x, y, s) in enumerate(read_valid(odd)):
+        q = predict(qnet, x[None])[0]
+        sw = float(sw_all[g])
+        weights = {'ce': np.ones(len(x), np.float32), 'ce_sw': np.full(len(x), sw, np.float32),
+                   'ce_q': q, 'ce_swq': sw * q, 'ce_S': s}
+        total = {k: [torch.zeros_like(p) for p in params] for k in names}
+        states = model.zero_state(1, torch.device('cpu'))
+        for at in range(0, len(x), CHUNK):
+            piece = torch.from_numpy(x[at:at + CHUNK][None])
+            label = torch.clamp(torch.from_numpy(y[at:at + CHUNK]), -METRIC_CLIP, METRIC_CLIP)
+            rows = torch.ones(len(label))
+            if at < WARMUP:
+                rows[:WARMUP - at] = 0.0
+            _, *states = model(piece, *states)
+            states = [t.detach() for t in states]
+            idx = torch.bucketize(label.contiguous(), mids)
+            ce_row = sum(torch.nn.functional.cross_entropy(model.reg_head.last_logits[k][0], idx[:, k],
+                                                           reduction='none') for k in range(2)) / 2
+            for j, k in enumerate(names):
+                wt = torch.from_numpy(np.ascontiguousarray(weights[k][at:at + CHUNK])) * rows
+                grads = torch.autograd.grad((ce_row * wt).sum(), params, retain_graph=j < len(names) - 1,
+                                            allow_unused=True)
+                for acc_t, gr in zip(total[k], grads):
+                    if gr is not None:
+                        acc_t += gr
+        for j, k in enumerate(names):
+            acc[groups_of[i], j] += torch.cat([t.reshape(-1) for t in total[k]]).numpy()
+        if i % 100 == 0:
+            print(f'  нечётные {i}/{len(odd)}, {time.perf_counter() - started:.0f} с', flush=True)
+    out_dir = ROOT / 'runs' / 'grad_diag'
+    np.savez(out_dir / f'{a.slug}__ce_variants_groups.npz', acc=acc, names=names, n_block=n_block)
+    rng = np.random.default_rng(20261002)
+    halvings = [rng.permutation(16) < 8 for _ in range(200)]
+    parts = {'весь': slice(None), 'блок': slice(0, n_block), 'голова': slice(n_block, None)}
+    report = {'slug': a.slug, 'stem': a.stem, 'odd_sequences': len(odd), 'parts': {}}
+    target = names.index('ce_S')
+    for pname, sl in parts.items():
+        res = {}
+        for j, k in enumerate(names):
+            X = acc[:, j, sl]
+            T = acc[:, target, sl]
+            cross = [cos(X[h].sum(0), T[~h].sum(0)) for h in halvings]
+            rel = [cos(X[h].sum(0), X[~h].sum(0)) for h in halvings]
+            res[k] = {'cos_same_sequences': cos(X.sum(0), T.sum(0)), 'cross_median': float(np.median(cross)),
+                      'cross_5_95': [float(np.percentile(cross, 5)), float(np.percentile(cross, 95))],
+                      'reliability': float(np.median(rel))}
+        report['parts'][pname] = res
+    report['minutes'] = (time.perf_counter() - started) / 60
+    path = out_dir / f'{a.slug}__{a.stem}__ce_variants.json'
+    path.write_text(json.dumps(report, indent=1, ensure_ascii=False))
+    for pname, res in report['parts'].items():
+        print(f'\n== {pname}: близость к CE по маске ({len(odd)} нечётных посл.)')
+        for k, v in res.items():
+            print(f'{k:7s} те же посл. {v["cos_same_sequences"]:+.3f} | половины {v["cross_median"]:+.3f} '
+                  f'[{v["cross_5_95"][0]:+.3f}; {v["cross_5_95"][1]:+.3f}] | надёжность {v["reliability"]:+.3f}')
+    print(f'\n{report["minutes"]:.1f} мин, {path}')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('slug')
@@ -256,6 +334,7 @@ def main():
     ap.add_argument('--holdout', type=int, default=200, help='посл. отложки train (первые N)')
     ap.add_argument('--threads', type=int, default=4)
     ap.add_argument('--limit', type=int, default=0, help='--full: только первые N посл. (проверка)')
+    ap.add_argument('--ce-variants', action='store_true', help='H14: CE / sw·CE / q·CE / sw·q·CE против CE по маске')
     ap.add_argument('--full', action='store_true', help='весь valid группами (нужен --mask-model)')
     ap.add_argument('--mask-model', default='',
                     help='предсказатель маски (учился на чётных посл. valid): valid — только нечётные посл., '
@@ -271,6 +350,8 @@ def main():
     report = {'slug': a.slug, 'stem': a.stem}
     if a.full:
         return full_valid(model, params, a, started)
+    if a.ce_variants:
+        return ce_variants(model, params, n_block, a, started)
 
     # valid
     pv = pq.ParquetFile(ROOT / 'datasets' / 'valid.parquet')

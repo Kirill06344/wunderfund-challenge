@@ -320,6 +320,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--loss-mask', default='',
                         help='каталог с mask_p.npy: вес строки |y|·(floor + (1−floor)·p)')
     parser.add_argument('--mask-floor', type=float, default=0.0)
+    parser.add_argument('--mask-apply', choices=('wmse', 'ce', 'both'), default='wmse',
+                        help='--loss-mask: к какой части лосса вес floor + (1−floor)·p — weighted MSE (как было), '
+                             'CE распределительной головы (H14) или к обеим')
     parser.add_argument('--teacher-mix', type=float, default=0.5,
                         help='доля настоящего таргета в цели: α·y + (1−α)·учитель')
     parser.add_argument('--require-gpu', action='store_true',
@@ -402,8 +405,10 @@ def main(argv=None):
               flush=True)
     train_t = None if teacher is None else teacher[holdout:]
     train_m = None if mask_p is None else mask_p[holdout:]
+    if args.mask_apply != 'wmse' and (mask_p is None or not args.dist):
+        raise SystemExit('--mask-apply ce/both — только с --loss-mask и --dist')
     if mask_p is not None:
-        print(f'вес строк по маске: |y|·({args.mask_floor} + {1 - args.mask_floor:.2f}·p), '
+        print(f'вес строк по маске ({args.mask_apply}): ({args.mask_floor} + {1 - args.mask_floor:.2f}·p), '
               f'средний p {float(np.asarray(train_m[:50, WARMUP:], dtype=np.float32).mean()):.4f}',
               flush=True)
     if teacher is not None:
@@ -781,9 +786,10 @@ def main(argv=None):
                 if t is not None:
                     label = (args.teacher_mix * label
                              + (1 - args.teacher_mix) * t[:, at:end].to(device))
-                if m is not None:
-                    weight = weight * (args.mask_floor + (1 - args.mask_floor)
-                                       * m[:, at:end].to(device).unsqueeze(-1))
+                mask_factor = (None if m is None else
+                               args.mask_floor + (1 - args.mask_floor) * m[:, at:end].to(device).unsqueeze(-1))
+                if mask_factor is not None and args.mask_apply != 'ce':
+                    weight = weight * mask_factor
                 if at < WARMUP:  # warm-up не скорится — и не учим на нём
                     weight[:, :WARMUP - at] = 0.0
                 if batch_weight is not None:
@@ -807,6 +813,8 @@ def main(argv=None):
                                 rows[:, :WARMUP - at] = 0.0
                             if batch_weight is not None:
                                 rows = rows * batch_weight
+                            if mask_factor is not None and args.mask_apply != 'wmse':
+                                rows = rows * mask_factor   # H14: вес отбора и в CE
                             if args.dist_loss == 'tilted':
                                 rows = rows * label.abs()   # q ∝ |v|·π: вес строки |y|, нули не учат
                             target_idx = torch.bucketize(label.contiguous(), dist_mids)

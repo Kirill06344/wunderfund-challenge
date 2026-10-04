@@ -1,0 +1,12 @@
+note: "H14, сид 1: B3-d96, вес предсказателя маски (v1, чётные посл. valid) только в CE: floor 0.25 + 0.75·q; wMSE, вес посл., порядок и расписание — как у D. + SWA. Контроль — wnn-reslstm3-d96-distmse-full (D, тот же сид, порядок и инициализация; тренер побитово тот же): model_last ↔ model_last; главная оценка — нечётные посл. valid (q учился на чётных), одиночно и вместо D в пятёрке dbgmwd; решение — пара на LB"
+extends: reslstm3-d96-distmse.yaml
+slug: wnn-reslstm3-d96-distmse-maskce25-swa-full
+kaggle:
+  timeout_minutes: 360
+  extra_data: [wnn-mask-10607b]
+train:
+  loss_mask: /kaggle/input/wnn-mask-10607b
+  mask_floor: 0.25
+  mask_apply: ce
+  swa_start: 0.75
+  swa_every: 50
