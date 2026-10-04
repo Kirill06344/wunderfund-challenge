@@ -179,7 +179,7 @@ def full_valid(model, params, a, started):
     acc = np.zeros((16, len(names), dim))
     acc_odd = np.zeros((16, len(odd_names), dim))
     out_dir = ROOT / 'runs' / 'grad_diag'
-    per_seq = np.lib.format.open_memmap(out_dir / f'{a.slug}__wS_per_seq.npy', 'w+', np.float16, (n, dim))
+    per_seq = np.lib.format.open_memmap(out_dir / f'{a.slug}__wS_per_seq.npy', 'w+', np.float32, (n, dim))
     cls = np.empty(n, np.int64)
     for g, x, y, s in read_valid(range(n)):
         extra = {'S': s, 'U': 1.0 - s}
@@ -192,7 +192,7 @@ def full_valid(model, params, a, started):
         if g % 2 == 1:
             for j, name in enumerate(odd_names):
                 acc_odd[k, j] += flat[name]
-        per_seq[g] = flat['wS'].astype(np.float16)
+        per_seq[g] = flat['wS'].astype(np.float32)   # float16 переполнялся (04.10)
         cls[g] = instrument_class(y)
         if g % 100 == 0:
             print(f'  valid {g}/{n}, {time.perf_counter() - started:.0f} с', flush=True)
