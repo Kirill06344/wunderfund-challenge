@@ -1,0 +1,10 @@
+note: "B2 — train+valid (05.10): участник пятёрки dbgmwd на train+valid, сид 1 (лучшие начальные веса по H08), SWA с 0.75 хода. Оценка только по LB парой к dbgmwd-c8 (0.6590)"
+extends: reslstm2-distmse.yaml
+slug: wnn-reslstm2-distmse-trval-swa
+kaggle:
+  extra_data: [wnn-valid-full]
+  timeout_minutes: 720
+train:
+  add_data: /kaggle/input/wnn-valid-full
+  swa_start: 0.75
+  swa_every: 50
