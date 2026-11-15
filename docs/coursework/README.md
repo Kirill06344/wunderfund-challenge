@@ -365,10 +365,14 @@ GWP на отложенных последовательностях растё�
 Решение состоит из двух частей, которые хранятся в разных местах.
 
 Код, отчёт и эталон самопроверки лежат в архиве `wunderfund-challenge.zip` (2.7 МБ) на Google Диске:
-<https://drive.google.com/file/d/1lXrWWdOKd80tsmHl_RpICyKZxz63TBUE/view?usp=sharing>. Это полная копия
-репозитория GitHub <https://github.com/Kirill06344/wunderfund-challenge>, все файлы курсовой находятся
-в папке `docs/coursework`. Репозиторий будет открыт после окончания соревнования, а до этого код берётся
-из архива.
+
+<https://drive.google.com/file/d/1lXrWWdOKd80tsmHl_RpICyKZxz63TBUE/view?usp=sharing>
+
+Архив является полной копией репозитория GitHub, все файлы курсовой находятся в папке `docs/coursework`:
+
+<https://github.com/Kirill06344/wunderfund-challenge>
+
+Репозиторий будет открыт после окончания соревнования, а до этого код берётся из архива.
 
 Обученные модели лежат в закрытом репозитории Hugging Face
 <https://huggingface.co/stewie67/alfa-connectome-coursework>. Там два архива: `five.zip` с итоговой моделью
@@ -390,16 +394,17 @@ GWP на отложенных последовательностях растё�
 ### Шаг 1. Скачать код и установить зависимости
 
 ```bash
+ID=1lXrWWdOKd80tsmHl_RpICyKZxz63TBUE
 curl -L -o wunderfund-challenge.zip \
-    "https://drive.google.com/uc?export=download&id=1lXrWWdOKd80tsmHl_RpICyKZxz63TBUE"
+    "https://drive.google.com/uc?export=download&id=$ID"
 unzip wunderfund-challenge.zip
 cd wunderfund-challenge
 python3.11 -m venv .venv
 .venv/bin/pip install -r docs/coursework/requirements.txt
 ```
 
-Первая команда скачивает архив с Google Диска, его можно скачать и вручную по ссылке выше.
-Когда репозиторий будет открыт, вместо первых двух команд можно выполнить
+Первые две команды скачивают архив с Google Диска, его можно скачать и вручную по ссылке выше.
+Когда репозиторий будет открыт, вместо первых трёх команд можно выполнить
 `git clone https://github.com/Kirill06344/wunderfund-challenge.git`, содержимое будет тем же.
 Будут установлены numpy, pyarrow, onnxruntime, PyTorch для процессора и ещё два небольших пакета,
 всего около 300 МБ. Все следующие команды выполняются из папки `wunderfund-challenge`.
