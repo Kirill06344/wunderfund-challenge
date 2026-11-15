@@ -52,7 +52,7 @@ SOURCE_TITLES = {
     'https://arxiv.org/abs/1708.07120': 'Smith L. N., Topin N. Super-Convergence: Very Fast Training of Neural Networks Using Large Learning Rates. arXiv:1708.07120. 2017.',
     'https://arxiv.org/abs/1803.05407': 'Izmailov P. et al. Averaging Weights Leads to Wider Optima and Better Generalization // UAI. 2018.',
     'https://huggingface.co/settings/tokens': 'Hugging Face. Токены доступа.',
-    'https://drive.google.com/file/d/1lXrWWdOKd80tsmHl_RpICyKZxz63TBUE/view?usp=sharing': 'Баженов К. М. Код курсовой работы: архив репозитория на Google Диске.',
+    'https://drive.google.com/file/d/1V8Lu8oTh0cd3aZB2oRLFZAVBnxjix0bV/view?usp=sharing': 'Баженов К. М. Код курсовой работы: архив репозитория на Google Диске.',
     'https://github.com/Kirill06344/wunderfund-challenge': 'Баженов К. М. Код курсовой работы: репозиторий GitHub.',
     'https://huggingface.co/stewie67/alfa-connectome-coursework': 'Баженов К. М. Обученные модели курсовой работы: закрытый репозиторий Hugging Face.',
     'https://files.wundernn.io/wnn_connectome_starterpack.tar.gz': 'Alfa Connectome. Стартовый набор данных соревнования.',

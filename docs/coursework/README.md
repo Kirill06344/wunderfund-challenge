@@ -366,7 +366,7 @@ GWP на отложенных последовательностях растё�
 
 Код, отчёт и эталон самопроверки лежат в архиве `wunderfund-challenge.zip` (2.7 МБ) на Google Диске:
 
-<https://drive.google.com/file/d/1lXrWWdOKd80tsmHl_RpICyKZxz63TBUE/view?usp=sharing>
+<https://drive.google.com/file/d/1V8Lu8oTh0cd3aZB2oRLFZAVBnxjix0bV/view?usp=sharing>
 
 Архив является полной копией репозитория GitHub, все файлы курсовой находятся в папке `docs/coursework`:
 
@@ -394,7 +394,7 @@ GWP на отложенных последовательностях растё�
 ### Шаг 1. Скачать код и установить зависимости
 
 ```bash
-ID=1lXrWWdOKd80tsmHl_RpICyKZxz63TBUE
+ID=1V8Lu8oTh0cd3aZB2oRLFZAVBnxjix0bV
 curl -L -o wunderfund-challenge.zip \
     "https://drive.google.com/uc?export=download&id=$ID"
 unzip wunderfund-challenge.zip
