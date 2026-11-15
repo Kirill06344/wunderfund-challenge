@@ -4,7 +4,7 @@
    и тройка упирается в лимит времени узлами, а не FLOPs (docs/results/latency.md).
 
    Участники (раскладку весов пишет src/cexport.py, порядок чтения здесь — тот же):
-     1 — residual LSTM, 2 — residual GRU (src/models/residual.py): вход → d, L блоков
+     1 — residual LSTM, 2 — residual GRU (src/models/residual.py): (кодировщик входа) → d, L блоков
          [x += proj(RNN(norm1 x)); (x += внимание по окну); x += down(value · silu(gate)),
           (value, gate) = up(norm2 x)] → голова;
      3 — MLP на [x, отклонения от EMA, EMA-волатильность] (src/models/mlp.py): нормировка → Linear+ReLU × 2
@@ -22,6 +22,7 @@
    результат побитово повторяется при той же сборке.
 */
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 #define MAXM 16
@@ -160,7 +161,106 @@ static void gemv_q8(const signed char *Q, const float *scale, const float *b, co
     }
 }
 
-/* Режим весов текущего участника: 0 — fp32, 1 — int8 с масштабом на выход. */
+/* Режим 2: целочисленное умножение. Вход квантуется в u8 по своему min/max: x ≈ lo + s·xq, xq ∈ [0, 255];
+   W x ≈ scale ⊙ (s · Σ q·xq + lo · Σ q) — Σ q (сумма строки) лежит в весах. Суммы Σ q·xq точные в int32
+   на любом пути, поэтому VNNI, AVX2 и скалярная сборка дают побитово одно и то же.
+   Раскладка весов — pack_i8 в cexport.py: блоки по 16 выходов, в блоке — группы по 4 входа, 64 байта на группу
+   (выход за выходом, его 4 входа подряд = одна 32-битная дорожка vpdpbusd). */
+static uint8_t XQ[SCR + 64];
+static int32_t ACC[SCR + 16];
+
+static void sums_i8(int32_t *acc, const signed char *W, const uint8_t *xq, int ng, int gp) {
+#if defined(__AVX512VNNI__) && defined(__AVX512BW__)
+    /* vpdpbusd: u8 × s8 по четыре в дорожке сразу в int32; четыре аккумулятора прячут задержку цепочки. */
+    for (int ib = 0; ib < gp / 16; ib++) {
+        const signed char *w = W + (long)ib * ng * 64;
+        __m512i a0 = _mm512_setzero_si512(), a1 = _mm512_setzero_si512();
+        __m512i a2 = _mm512_setzero_si512(), a3 = _mm512_setzero_si512();
+        int g = 0;
+        for (; g + 4 <= ng; g += 4) {
+            int32_t x0, x1, x2, x3;
+            memcpy(&x0, xq + 4 * g, 4); memcpy(&x1, xq + 4 * g + 4, 4);
+            memcpy(&x2, xq + 4 * g + 8, 4); memcpy(&x3, xq + 4 * g + 12, 4);
+            a0 = _mm512_dpbusd_epi32(a0, _mm512_set1_epi32(x0), _mm512_loadu_si512((const void *)(w + (long)g * 64)));
+            a1 = _mm512_dpbusd_epi32(a1, _mm512_set1_epi32(x1), _mm512_loadu_si512((const void *)(w + (long)g * 64 + 64)));
+            a2 = _mm512_dpbusd_epi32(a2, _mm512_set1_epi32(x2), _mm512_loadu_si512((const void *)(w + (long)g * 64 + 128)));
+            a3 = _mm512_dpbusd_epi32(a3, _mm512_set1_epi32(x3), _mm512_loadu_si512((const void *)(w + (long)g * 64 + 192)));
+        }
+        for (; g < ng; g++) {
+            int32_t x0;
+            memcpy(&x0, xq + 4 * g, 4);
+            a0 = _mm512_dpbusd_epi32(a0, _mm512_set1_epi32(x0), _mm512_loadu_si512((const void *)(w + (long)g * 64)));
+        }
+        _mm512_storeu_si512((void *)(acc + 16 * ib), _mm512_add_epi32(_mm512_add_epi32(a0, a1), _mm512_add_epi32(a2, a3)));
+    }
+#elif defined(__AVX2__)
+    /* Без VNNI: pmaddubsw насыщает пары u8 × s8 (255·127·2 > 32767), поэтому обе стороны — в int16 и pmaddwd:
+       16 байт группы = 4 выхода × 4 входа → 8 сумм пар в int32; пары складываются в конце блока. */
+    for (int ib = 0; ib < gp / 16; ib++) {
+        const signed char *w = W + (long)ib * ng * 64;
+        __m256i s0 = _mm256_setzero_si256(), s1 = _mm256_setzero_si256();
+        __m256i s2 = _mm256_setzero_si256(), s3 = _mm256_setzero_si256();
+        for (int g = 0; g < ng; g++) {
+            int32_t x4;
+            memcpy(&x4, xq + 4 * g, 4);
+            const __m128i x16 = _mm_cvtepu8_epi16(_mm_cvtsi32_si128(x4));
+            const __m256i xv = _mm256_set1_epi64x(_mm_cvtsi128_si64(x16));
+            const signed char *r = w + (long)g * 64;
+            s0 = _mm256_add_epi32(s0, _mm256_madd_epi16(_mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)r)), xv));
+            s1 = _mm256_add_epi32(s1, _mm256_madd_epi16(_mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(r + 16))), xv));
+            s2 = _mm256_add_epi32(s2, _mm256_madd_epi16(_mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(r + 32))), xv));
+            s3 = _mm256_add_epi32(s3, _mm256_madd_epi16(_mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(r + 48))), xv));
+        }
+        int32_t t[32];
+        _mm256_storeu_si256((__m256i *)t, s0); _mm256_storeu_si256((__m256i *)(t + 8), s1);
+        _mm256_storeu_si256((__m256i *)(t + 16), s2); _mm256_storeu_si256((__m256i *)(t + 24), s3);
+        for (int o = 0; o < 16; o++) acc[16 * ib + o] = t[2 * o] + t[2 * o + 1];
+    }
+#else
+    for (int ib = 0; ib < gp / 16; ib++) {
+        const signed char *w = W + (long)ib * ng * 64;
+        for (int o = 0; o < 16; o++) {
+            int32_t a = 0;
+            for (int g = 0; g < ng; g++)
+                for (int k = 0; k < 4; k++) a += (int32_t)w[(long)g * 64 + 4 * o + k] * (int32_t)xq[4 * g + k];
+            acc[16 * ib + o] = a;
+        }
+    }
+#endif
+}
+
+static void gemv_i8(const signed char *Q, const float *scale, const float *rsum, const float *b, const float *x,
+                    float *y, int out, int in) {
+    float lo = x[0], hi = x[0];
+    for (int i = 1; i < in; i++) { lo = x[i] < lo ? x[i] : lo; hi = x[i] > hi ? x[i] : hi; }
+    const float s = hi > lo ? (hi - lo) / 255.f : 1.f, inv = 1.f / s;
+    const int ng = (in + 3) / 4, gp = (out + 15) / 16 * 16;
+    for (int i = 0; i < in; i++) {
+        float t = (x[i] - lo) * inv + 0.5f;
+        t = t < 255.f ? t : 255.f;
+        XQ[i] = (uint8_t)(int)t;
+    }
+    for (int i = in; i < 4 * ng; i++) XQ[i] = 0;
+    sums_i8(ACC, Q, XQ, ng, gp);
+    for (int o = 0; o < out; o++) y[o] = scale[o] * (s * (float)ACC[o] + lo * rsum[o]) + b[o];
+}
+
+/* Округление float32 до ближайшего float16 (к чётному), обратно во float32 — как torch .half().float().
+   Train хранится во float16, сервер даёт float32: PLE считается по одинаково округлённому входу.
+   Переполнение float16 (|x| ≥ 65520) не обрабатывается: признаки много меньше. */
+static inline float round_half(float f) {
+    uint32_t u;
+    memcpy(&u, &f, sizeof u);
+    const uint32_t a = u & 0x7fffffffu;
+    if (a >= 0x7f800000u) return f;
+    if (a < 0x38800000u) return rintf(f * 16777216.0f) / 16777216.0f;   /* субнормали float16: шаг 2^-24 */
+    u += 0x00000fffu + ((u >> 13) & 1u);
+    u &= 0xffffe000u;
+    memcpy(&f, &u, sizeof f);
+    return f;
+}
+
+/* Режим весов текущего участника: 0 — fp32, 1 — int8 с масштабом на выход, 2 — int8 и u8-вход (gemv_i8). */
 static int QMODE;
 
 /* Линейный слой из потока весов p: fp32 — [W упак. (out·in), b (out)]; int8 — [Q упак., добитый до
@@ -169,6 +269,12 @@ static const float *lin(const float *p, const float *x, float *y, int out, int i
     if (!QMODE) {
         gemv(p, p + (long)out * in, x, y, out, in);
         return p + (long)out * in + out;
+    }
+    if (QMODE == 2) {                            /* [байты (16·⌈out/16⌉·⌈in/4⌉ слотов), scale, Σ q, b] */
+        const long slots = (long)((out + 15) / 16 * 16) * ((in + 3) / 4);
+        const float *scale = p + slots, *rsum = scale + out, *b = rsum + out;
+        gemv_i8((const signed char *)p, scale, rsum, b, x, y, out, in);
+        return b + out;
     }
     const long slots = ((long)out * in + 3) / 4;
     const float *scale = p + slots, *b = scale + out;
@@ -197,9 +303,11 @@ static int rnn_state_size(const Member *m) {
     return m->layers * m->h;
 }
 
-/* У residual nscale — флаг потока на входе: состояние ещё 112 чисел прошлой строки (после колец внимания). */
+/* У residual nscale — биты: 1 — поток на входе (состояние ещё 112 чисел прошлой строки после колец внимания),
+   2 — кодировщик входа (PLE и входной MLP; параметры — заголовком в весах, состояния нет). */
 static int state_size(const Member *m) {
-    if (m->type == 1 || m->type == 2) return rnn_state_size(m) + m->layers * m->w1 * 2 * m->w2 + 112 * m->nscale;
+    if (m->type == 1 || m->type == 2)
+        return rnn_state_size(m) + m->layers * m->w1 * 2 * m->w2 + 112 * (m->nscale & 1);
     if (m->type == 4 || m->type == 5) return rnn_state_size(m);
     return 112 * (m->nscale + m->nvol);
 }
@@ -244,6 +352,8 @@ static void rmsnorm(const float *x, const float *g, float *y, int n) {
 
 /* Голова: values (v), затем 2 × линейный слой d → v. */
 static void head(const float *p, const float *z, int d, int v, float *out, float *scr) {
+    const int mode = QMODE;
+    if (QMODE == 2) QMODE = 1;                   /* голова и в режиме 2 — int8-веса на fp32-входе (cexport._head) */
     const float *vals = p;
     p += v;
     for (int k = 0; k < 2; k++) {
@@ -258,6 +368,7 @@ static void head(const float *p, const float *z, int d, int v, float *out, float
         for (i = 0; i < v; i++) { num += scr[i] * vals[i]; den += scr[i]; }
         out[k] = num / den;
     }
+    QMODE = mode;
 }
 
 /* Один слой RNN на входе xin (n чисел), состояние s: LSTM — [h, c], GRU — [h]. zh — буфер ≥ n + h,
@@ -340,13 +451,41 @@ static void step_res(const Member *m, const float *x, float *out) {
     float xs[SCR / 4], zh[SCR / 2], g[SCR], t[SCR];
     const int d = m->d, h = m->h, lstm = m->type == 1, W = m->w1, dim = m->w2;
     const float *p = m->w;
-    if (m->nscale) {                                 /* вход [x, x − prev], prev ← x */
+    int n = 112;
+    for (int j = 0; j < 112; j++) t[j] = x[j];
+    if (m->nscale & 1) {                             /* вход [x, x − prev], prev ← x */
         float *prev = m->s + rnn_state_size(m) + (long)m->layers * W * 2 * dim;
-        for (int j = 0; j < 112; j++) { t[j] = x[j]; t[112 + j] = x[j] - prev[j]; prev[j] = x[j]; }
-        p = lin(p, t, xs, d, m->in);
-    } else {
-        p = lin(p, x, xs, d, m->in);
+        for (int j = 0; j < 112; j++) { t[112 + j] = x[j] - prev[j]; prev[j] = x[j]; }
+        n = 224;
     }
+    if (m->nscale & 2) {                             /* [вход, PLE − μ], затем [это, MLP(этого)] */
+        const int K = (int)p[0], C = (int)p[1], m1 = (int)p[2], m2 = (int)p[3];
+        p += 4;
+        const float *lo = p, *iw = p + C * K, *mu = p + 2 * C * K;
+        p += 3 * C * K;
+        for (int c = 0; c < C; c++) {
+            const float z = round_half(x[c]);
+            for (int k = 0; k < K; k++) {
+                float e = (z - lo[c * K + k]) * iw[c * K + k];
+                e = e < 0.f ? 0.f : (e > 1.f ? 1.f : e);
+                t[n++] = e - mu[c * K + k];
+            }
+        }
+        if (m1) {
+            p = lin(p, t, g, m1, n);
+            for (int i = 0; i < m1; i++) g[i] = g[i] > 0.f ? g[i] : 0.f;
+            const float *last = g;
+            int width = m1;
+            if (m2) {
+                p = lin(p, g, zh, m2, m1);
+                for (int i = 0; i < m2; i++) zh[i] = zh[i] > 0.f ? zh[i] : 0.f;
+                last = zh; width = m2;
+            }
+            memcpy(t + n, last, sizeof(float) * width);
+            n += width;
+        }
+    }
+    p = lin(p, t, xs, d, n);
     float *s = m->s, *ring = m->s + rnn_state_size(m);
     for (int l = 0; l < m->layers; l++) {
         rmsnorm(xs, p, zh, d); p += d;

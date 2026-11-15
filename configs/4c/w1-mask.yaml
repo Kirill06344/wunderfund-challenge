@@ -1,0 +1,9 @@
+note: "Раунд 1, одно отличие от w1-ctl: вес строки по маске — train 0.05 + 0.95·p (mask_10607b), valid 0.05 + 0.95·is_scored; в wMSE и в CE. У напарника маска + половина valid +0.0027, пол 0.05 +0.0006 на LB"
+extends: w1-ctl.yaml
+kaggle:
+  extra_data: [wnn-valid-full, wnn-mask-10607b, wnn-valid-mask]
+train:
+  loss_mask: /kaggle/input/wnn-mask-10607b
+  add_data_mask: /kaggle/input/wnn-valid-mask
+  mask_floor: 0.05
+  mask_apply: both

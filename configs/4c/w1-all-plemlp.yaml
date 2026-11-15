@@ -1,0 +1,5 @@
+note: "Раунд 2: w1-all + PLE8 i0 + входной MLP 256→128 — полный перенос рецепта MLPE6 напарника на наш W1"
+extends: w1-all.yaml
+train:
+  ple_i0: 8
+  in_mlp: 256,128

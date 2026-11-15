@@ -6,6 +6,9 @@
 
     .venv/bin/python tools/dump_preds.py wnn-lstm96-full-seqw wnn-mlp256-full[:model]
 
+`ONLY_SEQS=valid_far4c.npy` — считать только посл. из src/seqsplits/<файл> (протокол 4c: дальняя половина),
+строки остальных — NaN; оценивать такую выгрузку только `half_eval.py --seqs <тот же файл>`.
+
 Прогон батчевый (`score_batch.BatchRunner`, 4 потока), для моделей с EMA-входом —
 их `*_batch.onnx`. Для int8 с динамическим масштабом батч не равен построчному —
 такие мерить `tools/score_rowwise.py`.
@@ -93,15 +96,25 @@ def main():
                 continue
             raise SystemExit(f'нет графа {graph}')
         source = fingerprint(graph, OUT / 'meta.npz')
+        # ONLY_SEQS=<файл src/seqsplits>: считать только эти посл., строки остальных — NaN (выравнивание с meta
+        # то же). Оценка — только `half_eval.py --seqs <тот же файл>`; полный valid по такой выгрузке не считается.
+        only = os.environ.get('ONLY_SEQS', '')
+        keep = set(np.load(ROOT / 'src' / 'seqsplits' / only).tolist()) if only else None
+        if only:
+            source['only_seqs'] = only
         if cached(target, source):
             continue
         runner = BatchRunner(graph, threads=4)
         preds = []
         for start in range(groups.start, groups.stop, step):
-            read = [read_sequence(pf, g) for g in range(start, min(start + step, groups.stop))]
-            p = runner.run(np.stack([r[1] for r in read]))
-            for (_, _, _, mask, need), pr in zip(read, p):
-                preds.append(pr[selection(mask, need)])
+            ids = [g for g in range(start, min(start + step, groups.stop))]
+            read = [read_sequence(pf, g) for g in ids]
+            todo = [i for i, g in enumerate(ids) if keep is None or g in keep]
+            p = runner.run(np.stack([read[i][1] for i in todo])) if todo else []
+            p = dict(zip(todo, p))
+            for i, (_, _, _, mask, need) in enumerate(read):
+                rows = selection(mask, need)
+                preds.append(p[i][rows] if i in p else np.full((len(rows), 2), np.nan, np.float32))
         np.save(target, np.concatenate(preds).astype(np.float32))
         record(target, source)
         print('готово', target.name, flush=True)

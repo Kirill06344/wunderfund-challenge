@@ -1,0 +1,5 @@
+note: "Md + SWA, сид 2 (07.10): контроль H22 (MLPLOB сид 2)"
+extends: mlp256-distmse-swa.yaml
+slug: wnn-mlp-2000-256-distmse-swa-s2
+train:
+  seed: 2

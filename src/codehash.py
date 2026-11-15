@@ -16,11 +16,12 @@ from pathlib import Path
 
 
 def package_files(folder: Path) -> list[Path]:
-    """Что едет в пакете: все `.py` и данные к коду — веса посл. `seqweights/*.npy`
-    и стартовые веса для дообучения `init/*.pt`."""
+    """Что едет в пакете: все `.py` и данные к коду — веса посл. `seqweights/*.npy`,
+    списки посл. `seqsplits/*.npy` и стартовые веса для дообучения `init/*.pt`."""
     folder = Path(folder)
     files = [p for p in folder.rglob('*.py') if '__pycache__' not in p.parts]
     files += list((folder / 'seqweights').glob('*.npy'))
+    files += list((folder / 'seqsplits').glob('*.npy'))
     files += list((folder / 'init').glob('*.pt'))
     return sorted(files)
 

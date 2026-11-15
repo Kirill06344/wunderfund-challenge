@@ -154,6 +154,44 @@ def sequence_energy(targets) -> np.ndarray:
     return np.maximum(energy, 1e-6)
 
 
+def stretch_factor(features: np.ndarray, width: float, power: float) -> np.ndarray:
+    """Вес глубины полосы `(1 + pos / width) ** -power`, features [B, T, 112] → [B, T] float32.
+
+    pos — строк с последнего изменения любой из 22 цен i0 (колонки 0…21); первая строка посл. — изменение.
+    Внутри полосы таргет почти постоянен, глубокие строки повторяют одну и ту же цель: вес снижает их долю.
+    """
+    prices = features[:, :, :22]
+    event = np.ones(prices.shape[:2], bool)
+    event[:, 1:] = (prices[:, 1:] != prices[:, :-1]).any(-1)
+    steps = np.arange(prices.shape[1])
+    last = np.maximum.accumulate(np.where(event, steps, 0), axis=1)
+    return ((1.0 + (steps - last) / np.float32(width)) ** -np.float32(power)).astype(np.float32)
+
+
+def ple_edges(features, columns, k: int, stride: int = 4, limit: int = 64):
+    """Края PLE по колонкам: K-квантили (K + 1 край) на выборке train, соседние края не ближе 1e-3 — у колонки
+    с малым числом уровней рампы становятся ступеньками. → (lo, iw, mu) [C, K] float32; mu — среднее кода."""
+    step = max(1, len(features) // limit)
+    rows = np.concatenate([np.asarray(features[i, WARMUP::stride], dtype=np.float32)[:, list(columns)]
+                           for i in range(0, len(features), step)])
+    edges = np.quantile(rows, np.linspace(0.0, 1.0, k + 1), axis=0).T.astype(np.float64)
+    for j in range(1, k + 1):
+        edges[:, j] = np.maximum(edges[:, j], edges[:, j - 1] + 1e-3)
+    lo = edges[:, :-1].astype(np.float32)
+    iw = (1.0 / (edges[:, 1:] - edges[:, :-1])).astype(np.float32)
+    mu = np.clip((rows[::8, :, None] - lo) * iw, 0.0, 1.0).mean(0).astype(np.float32)
+    return lo, iw, mu
+
+
+def epoch_order(rng, n_train: int, added_from: int | None, repeat: int) -> np.ndarray:
+    """Порядок посл. на эпоху. repeat > 1: посл. начиная с added_from (--add-data) берутся repeat раз,
+    затем перестановка обрезается до n_train — число шагов эпохи то же, что без повтора."""
+    if repeat <= 1 or added_from is None:
+        return rng.permutation(n_train)
+    items = np.concatenate([np.arange(added_from), np.tile(np.arange(added_from, n_train), repeat)])
+    return rng.permutation(items)[:n_train]
+
+
 def check_a6_index(data: Path) -> None:
     """Сверить A6_INDEX с порядком колонок, которым собрана подвыборка."""
     manifest = data / 'manifest.json'

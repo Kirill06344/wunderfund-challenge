@@ -1,0 +1,7 @@
+# Зависимости для проверки курсовой. Пины среды сервера соревнования лежат в корневом requirements.txt
+# и подключаются первой строкой; torch и остальное нужны только для демонстрации обучения.
+-r ../../requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.14.0+cpu
+onnx==1.23.0
+PyYAML==6.0.3

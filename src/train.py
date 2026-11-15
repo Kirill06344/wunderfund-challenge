@@ -88,12 +88,12 @@ from src.models.base import drop_inputs
 
 from src.data import (A6_INDEX, A6_NAME, HIDDEN, METRIC_CLIP, SEQ_WEIGHT_HIGH,
                            SEQ_WEIGHT_LOW, WARMUP, ConcatRows, a7_vocabulary, check_a6_index,
-                           embedding_stats, feature_statistics, future_delta_scales,
+                           embedding_stats, epoch_order, feature_statistics, future_delta_scales, ple_edges,
                            resolve_data, resolve_file, resolve_teacher, sequence_energy,
-                           sequence_weights, target_vocabulary)
+                           sequence_weights, stretch_factor, target_vocabulary)
 from src.export import check_ema_scan, export_batch_onnx, export_onnx, export_tcn_batch_onnx
 from src.losses import (I0_WIDTH, GlobalCorr, future_delta_loss, ordinal_nll, weighted_corr_loss,
-                             weighted_mse)
+                             weighted_mse, weighted_pearson_loss)
 from src.loops import evaluate, noise_rng_needed, set_seeds, train_windows
 
 
@@ -176,6 +176,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help='gru/lstm: dropout на выходе каждого слоя, только в обучении')
     parser.add_argument('--weight-decay', type=float, default=0.01,
                         help='AdamW weight decay (0.01 — умолчание torch, как раньше)')
+    parser.add_argument('--wd-matrices-only', action='store_true',
+                        help='weight decay только на матрицы (ndim ≥ 2); смещения, нормы и скаляры — без него')
     parser.add_argument('--head-hidden', type=int, default=0,
                         help='своя нелинейная голова на каждый таргет шириной N '
                              '(0 — общая Linear(hidden, 2), как сейчас)')
@@ -195,6 +197,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--ema-scales', default='',
                         help='горизонты EMA через запятую, напр. 16,128,1024; '
                              'вход графа растёт до 112*(1+число шкал)')
+    parser.add_argument('--cross-dim', type=int, default=0,
+                        help='H10, только с --diff-input: ветка i1 → i0 ширины K — [p0, m_{t−1}, p0 ⊙ m_{t−1}]')
+    parser.add_argument('--cross-product', action='store_true',
+                        help='--cross-dim: включить слот произведения (без флага — контроль, слот × 0)')
+    parser.add_argument('--lob-window', type=int, default=16, help='mlplob: окно строк')
+    parser.add_argument('--gdn-heads', type=int, default=4, help='gdn, slstm: число голов памяти')
+    parser.add_argument('--gdn-head-dim', type=int, default=32,
+                        help='gdn: размер ключа и значения головы; slstm: ширина головы')
+    parser.add_argument('--lob-time-hidden', type=int, default=32, help='mlplob: скрытая ширина смешивания по окну')
+    parser.add_argument('--clock-mode', default='', choices=('', 'ctl', 'use'),
+                        help='H24, только с --diff-input: часы событий на колонку — возраст последнего изменения и '
+                             'частоты изменений (ctl — контроль × 0, use — включены)')
+    parser.add_argument('--bin-mode', default='', choices=('', 'off', 'fixed', 'learned'),
+                        help='H23, только с --diff-input: ветка причинной BiN по окну 32 строк '
+                             '(off — контроль × 0, fixed — z-score, learned — обучаемая)')
+    parser.add_argument('--ple-i0', type=int, default=0,
+                        help='res-*: PLE по K рампам на 44 колонки i0 (цены и объёмы), центрированный — к входу')
+    parser.add_argument('--in-mlp', default='',
+                        help='res-*: входной MLP с ReLU, ширины через запятую (напр. 256,128), выход приклеен к входу')
     parser.add_argument('--diff-input', action='store_true',
                         help='res-*: к 112 признакам строки — их приращения x_t − x_{t−1} (поток по колонкам)')
     parser.add_argument('--vol-only', action='store_true',
@@ -317,6 +338,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--add-data-weight', type=float, default=1.0,
                         help='--add-data: множитель веса его последовательностей в лоссе '
                              '(valid — другой период, ближе к тесту)')
+    parser.add_argument('--add-data-seqs', default='',
+                        help='--add-data: файл в src/seqsplits/ с индексами его посл. (int, по возрастанию) — '
+                             'в обучение только они; остальные остаются для оценки (фолды valid)')
+    parser.add_argument('--add-data-repeat', type=int, default=1,
+                        help='--add-data: его посл. в каждой эпохе N раз; перестановка обрезается до прежнего числа '
+                             'посл., шагов оптимизатора столько же')
+    parser.add_argument('--add-data-mask', default='',
+                        help='--add-data с --loss-mask: каталог с mask.npy (настоящий is_scored, порядок посл. '
+                             'как у --add-data); его строкам вес floor + (1−floor)·is_scored, основному набору — p')
+    parser.add_argument('--stretch-w', type=float, default=0.0,
+                        help='>0: вес строки × (1 + pos/W)^-P, pos — строк с последнего изменения цен i0 '
+                             '(и в weighted MSE, и в CE, и в --pearson-weight)')
+    parser.add_argument('--stretch-pow', type=float, default=1.0, help='--stretch-w: степень P')
+    parser.add_argument('--pearson-weight', type=float, default=0.0,
+                        help='+ λ·(1 − взвешенный Пирсон) по строкам чанка, вес |y| × множители строки')
+    parser.add_argument('--wmse-eps', type=float, default=0.0,
+                        help='вес строки в weighted MSE (|y| + eps) × множители: нулевые таргеты тоже учат масштаб')
     parser.add_argument('--loss-mask', default='',
                         help='каталог с mask_p.npy: вес строки |y|·(floor + (1−floor)·p)')
     parser.add_argument('--mask-floor', type=float, default=0.0)
@@ -387,15 +425,42 @@ def main(argv=None):
             raise SystemExit(f'mask_p.npy {mask_p.shape} не покрывает данные {features.shape}')
         mask_p = mask_p[:len(features), :features.shape[1]]
     holdout = min(args.holdout, max(1, len(features) // 5))
+    added_from = None  # индекс в обучающей части, с которого идёт --add-data
+    if args.add_data_mask and not (args.add_data and args.loss_mask):
+        raise SystemExit('--add-data-mask — только вместе с --add-data и --loss-mask')
+    if args.add_data_repeat > 1 and not args.add_data:
+        raise SystemExit('--add-data-repeat — только с --add-data')
     if args.add_data:
-        if args.teacher or args.loss_mask or args.steps_per_sequence:
-            raise SystemExit('--add-data с --teacher/--loss-mask/--steps-per-sequence не собран')
+        if args.teacher or args.steps_per_sequence or (args.loss_mask and not args.add_data_mask):
+            raise SystemExit('--add-data с --teacher/--steps-per-sequence не собран; '
+                             'с --loss-mask нужна и маска добавленных посл. (--add-data-mask)')
         extra = resolve_data(Path(args.add_data))
         extra_x = np.load(extra / 'features.npy', mmap_mode='r')
         extra_y = np.load(extra / 'targets.npy', mmap_mode='r')
         if extra_x.shape[1:] != features.shape[1:] or extra_x.dtype != features.dtype:
             raise SystemExit(f'--add-data {extra_x.shape} {extra_x.dtype} не совпадает '
                              f'с {features.shape} {features.dtype}')
+        if args.add_data_seqs:
+            path = Path(__file__).resolve().parent / 'seqsplits' / args.add_data_seqs
+            keep = np.load(path)
+            if (keep.ndim != 1 or not np.issubdtype(keep.dtype, np.integer) or not len(keep)
+                    or np.any(np.diff(keep) <= 0) or keep[0] < 0 or keep[-1] >= len(extra_x)):
+                raise SystemExit(f'{path.name}: нужны возрастающие индексы 0…{len(extra_x) - 1}')
+            print(f'--add-data-seqs {path.name}: {len(keep)} посл. из {len(extra_x)}', flush=True)
+            # Лениво, по одной посл.: копия половины valid — лишние 4 ГБ RAM.
+            extra_x = ConcatRows([extra_x[i:i + 1] for i in keep])
+            extra_y = ConcatRows([extra_y[i:i + 1] for i in keep])
+        if args.add_data_mask:
+            # Маска valid — 37 МБ bool: в память целиком, как float16 рядом с p основного набора.
+            scored = np.load(resolve_file(Path(args.add_data_mask), 'mask.npy'), mmap_mode='r')
+            full = len(np.load(extra / 'features.npy', mmap_mode='r'))
+            if scored.shape != (full, features.shape[1]) or scored.dtype != np.bool_:
+                raise SystemExit(f'--add-data-mask: mask.npy {scored.shape} {scored.dtype}, '
+                                 f'ждали ({full}, {features.shape[1]}) bool')
+            scored = np.asarray(scored if not args.add_data_seqs else scored[keep], dtype=np.float16)
+            print(f'--add-data-mask: доля скоримых в добавленных посл. {float(scored[:, WARMUP:].mean()):.4f}',
+                  flush=True)
+            mask_p = ConcatRows([mask_p, scored])
         # Отложка — первые `holdout` посл. основного набора, как без --add-data:
         # её кривая сравнима с прошлыми прогонами.
         added_from = len(features) - holdout  # индекс в обучающей части, с которого идёт --add-data
@@ -405,11 +470,13 @@ def main(argv=None):
               flush=True)
     train_t = None if teacher is None else teacher[holdout:]
     train_m = None if mask_p is None else mask_p[holdout:]
+    if train_m is not None and len(train_m) != len(features) - holdout:
+        raise SystemExit(f'маска на {len(train_m) + holdout} посл., данные на {len(features)}')
     if args.mask_apply != 'wmse' and (mask_p is None or not args.dist):
         raise SystemExit('--mask-apply ce/both — только с --loss-mask и --dist')
     if mask_p is not None:
         print(f'вес строк по маске ({args.mask_apply}): ({args.mask_floor} + {1 - args.mask_floor:.2f}·p), '
-              f'средний p {float(np.asarray(train_m[:50, WARMUP:], dtype=np.float32).mean()):.4f}',
+              f'средний p {float(np.asarray(train_m[:50], dtype=np.float32)[:, WARMUP:].mean()):.4f}',
               flush=True)
     if teacher is not None:
         print(f'дистилляция: цель {args.teacher_mix}·y + {1 - args.teacher_mix:.2f}·учитель, '
@@ -476,11 +543,36 @@ def main(argv=None):
             extra.update(attn_window=args.attn_window, attn_dim=args.attn_dim)
         if args.diff_input:
             extra['diff_input'] = True
+        if args.cross_dim:
+            extra.update(cross_dim=args.cross_dim, cross_product=args.cross_product)
+        if args.bin_mode:
+            extra['bin_mode'] = args.bin_mode
+        if args.clock_mode:
+            extra['clock_mode'] = args.clock_mode
+        if args.ple_i0:
+            extra['ple_k'] = args.ple_i0
+        if args.in_mlp:
+            extra['in_mlp'] = tuple(int(w) for w in args.in_mlp.replace(',', ' ').split())
+    if (args.ple_i0 or args.in_mlp) and not args.arch.startswith('res-'):
+        raise SystemExit('--ple-i0/--in-mlp — только у res-*')
+    if args.clock_mode and not (args.arch.startswith('res-') and args.diff_input):
+        raise SystemExit('--clock-mode — у res-* с --diff-input')
+    if args.bin_mode and not (args.arch.startswith('res-') and args.diff_input):
+        raise SystemExit('--bin-mode — у res-* с --diff-input')
+    if (args.cross_dim or args.cross_product) and not (args.arch.startswith('res-') and args.diff_input
+                                                       and args.cross_dim):
+        raise SystemExit('--cross-dim/--cross-product — у res-* с --diff-input, --cross-product только с --cross-dim')
     if args.arch == 'mlp' and args.mlp_res:
         extra = {'res_blocks': args.mlp_res, 'ffn': args.ffn}
     if args.arch == 'event':
         extra = {'event_hidden': args.event_hidden, 'event_in': args.event_in}
-    if args.diff_input and not args.arch.startswith('res-'):
+    if args.arch in ('gdn', 'slstm'):
+        extra = {'d_model': args.d_model, 'ffn': args.ffn, 'mem_heads': args.gdn_heads, 'head_dim': args.gdn_head_dim,
+                 'diff_input': args.diff_input}
+    if args.arch == 'mlplob':
+        extra = {'window': args.lob_window, 'd_model': args.d_model, 'time_hidden': args.lob_time_hidden,
+                 'feat_hidden': args.ffn}
+    if args.diff_input and not (args.arch.startswith('res-') or args.arch in ('gdn', 'slstm')):
         raise SystemExit('--diff-input есть только у res-*')
     vol_scales = tuple(float(s) for s in args.vol_scales.replace(',', ' ').split())
     if vol_scales:
@@ -538,6 +630,15 @@ def main(argv=None):
         raise SystemExit('--dist-loss tilted — только с --dist')
     elif args.dist_regime:
         raise SystemExit('--dist-regime — только с --dist')
+    if args.ple_i0:
+        from src.models.residual import PLE_COLUMNS
+        lo, iw, mu = ple_edges(train_x, PLE_COLUMNS, args.ple_i0)
+        model.set_ple_stats(torch.from_numpy(lo).to(device), torch.from_numpy(iw).to(device),
+                            torch.from_numpy(mu).to(device))
+        print(f'PLE i0: {len(PLE_COLUMNS)} колонок × {args.ple_i0} рамп, ступенчатых колонок '
+              f'{int((iw.max(1) >= 999).sum())}', flush=True)
+    if args.in_mlp:
+        print(f'входной MLP {args.in_mlp}: вход сети {model.inp.in_features}', flush=True)
     if args.num_embed:
         lo, inv, rows = embedding_stats(train_x, model.embed_kind, model.embed_stat_rows,
                                         args.stats_stride)
@@ -630,9 +731,16 @@ def main(argv=None):
         dropped = drop_inputs(model, args.drop_inputs)
         print(f'вход без групп {args.drop_inputs}: {len(dropped)} колонок обнулены в первом слое', flush=True)
     parameters = sum(p.numel() for p in model.parameters())
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
-                                  weight_decay=args.weight_decay,
-                                  betas=(args.beta1, args.beta2))
+    if args.wd_matrices_only:
+        groups = [{'params': [p for p in model.parameters() if p.ndim >= 2], 'weight_decay': args.weight_decay},
+                  {'params': [p for p in model.parameters() if p.ndim < 2], 'weight_decay': 0.0}]
+        print(f'weight decay {args.weight_decay} на {sum(p.numel() for p in groups[0]["params"])} весов матриц, '
+              f'{sum(p.numel() for p in groups[1]["params"])} без него', flush=True)
+        optimizer = torch.optim.AdamW(groups, lr=args.lr, betas=(args.beta1, args.beta2))
+    else:
+        optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
+                                      weight_decay=args.weight_decay,
+                                      betas=(args.beta1, args.beta2))
     batches_per_epoch = max(1, int(np.ceil(len(train_x) / args.batch)))
     # Границы чанков TBPTT — одни на все посл. (длина у всех одна). Без --tail-merge последний чанк —
     # остаток 20 000 − 39·512 = 32 строки со своим шагом оптимизатора и своей нормировкой лосса.
@@ -669,6 +777,14 @@ def main(argv=None):
                      'tilted': [float(w) * rows for w in row_w]}
         print(f'--loss-norm global: E[|y|·w] на строку {row_w[0]:.4f} / {row_w[1]:.4f}, средний вес посл. '
               f'{sw.mean():.3f} (по {len(pick)} посл.), чанков на батч {chunks_per_batch}', flush=True)
+    if (args.stretch_w > 0 or args.pearson_weight > 0 or args.wmse_eps > 0) and (
+            args.window or args.loss != 'wmse' or args.loss_norm != 'chunk'):
+        raise SystemExit('--stretch-w/--pearson-weight/--wmse-eps собраны для --loss wmse, --loss-norm chunk, без окон')
+    if args.stretch_w > 0:
+        print(f'вес глубины полосы: (1 + pos/{args.stretch_w})^-{args.stretch_pow}', flush=True)
+    if args.pearson_weight > 0 or args.wmse_eps > 0:
+        print(f'лосс: + {args.pearson_weight}·(1 − взвешенный Пирсон чанка), eps веса wMSE {args.wmse_eps}',
+              flush=True)
     if args.window:
         if (train_t is not None or train_m is not None or horizons or feature_horizons
                 or noise_rng_needed(args) or args.gcorr_weight > 0 or args.ema > 0
@@ -728,7 +844,7 @@ def main(argv=None):
         print(f'лосс: wmse + {args.gcorr_weight}·(−глобальная корреляция), '
               f'затухание {args.gcorr_decay}', flush=True)
     for epoch in range(args.epochs):
-        order = rng.permutation(len(train_x))
+        order = epoch_order(rng, len(train_x), added_from, args.add_data_repeat)
         running, seen = 0.0, 0
         if args.window:
             running, seen = train_windows(model, optimizer, scheduler, train_x, train_y,
@@ -742,6 +858,8 @@ def main(argv=None):
                  else torch.from_numpy(np.array(train_t[index], dtype=np.float32)))
             m = (None if train_m is None
                  else torch.from_numpy(np.array(train_m[index], dtype=np.float32)))
+            stretch = (None if args.stretch_w <= 0
+                       else torch.from_numpy(stretch_factor(x.numpy(), args.stretch_w, args.stretch_pow)))
             y_aux = None
             if horizons:
                 # Хвост добивается нулями, а не последним значением: вес строки
@@ -783,6 +901,9 @@ def main(argv=None):
                     # |y|^p: p < 1 сдвигает градиент к мелким движениям. Не метрика —
                     # другой взгляд на те же данные, источник разнообразия ансамбля.
                     weight = weight.pow(args.weight_power)
+                if args.wmse_eps > 0:
+                    weight = weight + args.wmse_eps
+                stretch_piece = None if stretch is None else stretch[:, at:end].to(device).unsqueeze(-1)
                 if t is not None:
                     label = (args.teacher_mix * label
                              + (1 - args.teacher_mix) * t[:, at:end].to(device))
@@ -790,10 +911,24 @@ def main(argv=None):
                                args.mask_floor + (1 - args.mask_floor) * m[:, at:end].to(device).unsqueeze(-1))
                 if mask_factor is not None and args.mask_apply != 'ce':
                     weight = weight * mask_factor
+                if stretch_piece is not None:
+                    weight = weight * stretch_piece
                 if at < WARMUP:  # warm-up не скорится — и не учим на нём
                     weight[:, :WARMUP - at] = 0.0
                 if batch_weight is not None:
                     weight = weight * batch_weight
+                pearson_weight = None
+                if args.pearson_weight > 0:
+                    # Вес Пирсона — |y|, как в метрике (без eps), с теми же множителями строки.
+                    pearson_weight = label.abs()
+                    if mask_factor is not None:
+                        pearson_weight = pearson_weight * mask_factor
+                    if stretch_piece is not None:
+                        pearson_weight = pearson_weight * stretch_piece
+                    if at < WARMUP:
+                        pearson_weight[:, :WARMUP - at] = 0.0
+                    if batch_weight is not None:
+                        pearson_weight = pearson_weight * batch_weight
                 with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=args.amp):
                     prediction, *hiddens = model(piece, *hiddens)
                     if args.loss == 'corr':
@@ -815,6 +950,8 @@ def main(argv=None):
                                 rows = rows * batch_weight
                             if mask_factor is not None and args.mask_apply != 'wmse':
                                 rows = rows * mask_factor   # H14: вес отбора и в CE
+                            if stretch_piece is not None:
+                                rows = rows * stretch_piece
                             if args.dist_loss == 'tilted':
                                 rows = rows * label.abs()   # q ∝ |v|·π: вес строки |y|, нули не учат
                             target_idx = torch.bucketize(label.contiguous(), dist_mids)
@@ -854,6 +991,8 @@ def main(argv=None):
                                             else loss_norm['tilted' if args.dist_loss == 'tilted' else 'ce'][j])
                                     ce = ce + (per_row * rows[..., j].reshape(-1)).sum() / norm
                                 loss = ce / len(model.reg_head.last_logits) + args.dist_mse * loss
+                    if pearson_weight is not None:
+                        loss = loss + args.pearson_weight * weighted_pearson_loss(prediction, label, pearson_weight)
                     if gcorr is not None:
                         loss = loss + args.gcorr_weight * gcorr(prediction, label, weight)
                     if horizons:

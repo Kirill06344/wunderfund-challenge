@@ -1,0 +1,16 @@
+note: "Раунд 1: все рычаги напарника сразу поверх w1-ctl — valid ×3, маска (пол 0.05), глубина полосы 50/2, wd 0.1 на матрицы, Пирсон + eps 0.05. Вес посл. по std(a6) остаётся"
+extends: w1-ctl.yaml
+kaggle:
+  extra_data: [wnn-valid-full, wnn-mask-10607b, wnn-valid-mask]
+train:
+  add_data_repeat: 3
+  loss_mask: /kaggle/input/wnn-mask-10607b
+  add_data_mask: /kaggle/input/wnn-valid-mask
+  mask_floor: 0.05
+  mask_apply: both
+  stretch_w: 50
+  stretch_pow: 2
+  weight_decay: 0.1
+  wd_matrices_only: true
+  pearson_weight: 1.0
+  wmse_eps: 0.05

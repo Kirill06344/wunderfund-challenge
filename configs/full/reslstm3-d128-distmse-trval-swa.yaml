@@ -1,0 +1,5 @@
+note: "B3 с потоком 128 — train+valid, сид 1, SWA с 0.75 (06.10): опыт ёмкости (на 1900 train d128 −0.0009 к d96; данных теперь в 6.46 раза больше). Отличие от D — только d_model 96 → 128. Оценка по LB: замена D в пятёрке dbwmw2-trval-c8 (0.6611)"
+extends: reslstm3-d96-distmse-trval-swa.yaml
+slug: wnn-reslstm3-d128-distmse-trval-swa
+train:
+  d_model: 128

@@ -9,9 +9,12 @@
 матрицы склеены в одну на [z, h] со смещением bih + bhh; у GRU раздельно — n-гейту нужна
 рекуррентная часть отдельно.
 
-`quant=True` — веса матриц в int8 с масштабом на выход (max|w| строки / 127), байты лежат в том же
-float32-буфере (добиты до кратного 4). Активации остаются fp32: ошибка — только округление весов.
-Смысл — объём: ансамбль, чьи веса больше L2, упирается в чтение памяти, а не в арифметику.
+`quant` — режим весов участника (в плане — последнее число): 0 — fp32; 1 (`True`) — веса матриц в int8 с
+масштабом на выход (max|w| строки / 127), байты лежат в том же float32-буфере (добиты до кратного 4), активации
+fp32 — ошибка только от округления весов; 2 — те же int8-веса в раскладке под целочисленное умножение
+(`gemv_i8` в cstep.c: блоки по 16 выходов × 4 входа, VNNI `vpdpbusd`), активации квантуются в u8 на лету по
+min/max вектора, суммы точные в int32. Голова и в режиме 2 пишется как в режиме 1: softmax по корзинам
+чувствителен к ошибке входа, а весов в голове мало.
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ import torch
 from src.models.base import DistHead, FusedDistHead
 from src.models.mlp import MLPStack
 from src.models.recurrent import RecurrentStack
-from src.models.residual import ResidualStack
+from src.models.residual import PLE_COLUMNS, ResidualStack
 
 PLAN = 12   # целых на участника, как в cstep.c
 BLK = 64    # выходов в блоке упакованной матрицы, как в cstep.c
@@ -37,7 +40,18 @@ def pack(weight: np.ndarray) -> np.ndarray:
     return np.concatenate([weight[o:o + BLK].T.reshape(-1) for o in range(0, weight.shape[0], BLK)])
 
 
-def lin(weight, bias, quant: bool) -> list[np.ndarray]:
+def pack_i8(q: np.ndarray) -> np.ndarray:
+    """(out, in) int8 → раскладка `gemv_i8`: блоки по 16 выходов, в блоке — группы по 4 входа, в группе 16 × 4 байт
+    (выход за выходом, его 4 входа подряд — одна 32-битная дорожка `vpdpbusd`). Выходы добиты до кратного 16,
+    входы — до кратного 4 нулями."""
+    out, n = q.shape
+    gp, ng = -(-out // 16) * 16, -(-n // 4)
+    padded = np.zeros((gp, ng * 4), np.int8)
+    padded[:out, :n] = q
+    return padded.reshape(gp // 16, 16, ng, 4).transpose(0, 2, 1, 3).reshape(-1)
+
+
+def lin(weight, bias, quant: int) -> list[np.ndarray]:
     w = weight.detach().float().numpy() if isinstance(weight, torch.Tensor) else np.asarray(weight, np.float32)
     b = _np(bias)
     if not quant:
@@ -45,23 +59,27 @@ def lin(weight, bias, quant: bool) -> list[np.ndarray]:
     scale = np.abs(w).max(1) / 127.0
     scale[scale == 0] = 1.0
     q = np.clip(np.rint(w / scale[:, None]), -127, 127).astype(np.int8)
+    if quant == 2:
+        # [байты (16·⌈out/16⌉·⌈in/4⌉ float-слотов), scale (out), Σ_i q (out, целые — точно во float32), b (out)]
+        raw = np.frombuffer(pack_i8(q).tobytes(), np.float32).copy()
+        return [raw, scale.astype(np.float32), q.astype(np.int32).sum(1).astype(np.float32), b]
     raw = pack(q).tobytes()
     raw += b'\0' * (-len(raw) % 4)
     return [np.frombuffer(raw, np.float32).copy(), scale.astype(np.float32), b]
 
 
-def _head(head, parts: list, quant: bool) -> int:
+def _head(head, parts: list, quant: int) -> int:
     if not isinstance(head, DistHead):
         raise ValueError('C-шаг поддерживает только распределительную голову DistHead '
                          '(совместная голова H07 — пока только ONNX)')
     fused = FusedDistHead(head)
     parts.append(_np(fused.values))
     for layer in fused.heads:
-        parts += lin(layer.weight, layer.bias, quant)
+        parts += lin(layer.weight, layer.bias, min(int(quant), 1))
     return int(fused.values.numel())
 
 
-def _attention(attn, parts: list, quant: bool) -> None:
+def _attention(attn, parts: list, quant: int) -> None:
     """WindowAttention в порядке `attention` из cstep.c: норма, смещения по лагу, запрос (масштаб
     dim^−½ вшит), [ключ; значение] одной матрицей, выход."""
     parts += [_np(attn.norm.weight), _np(attn.lag_bias)]
@@ -70,7 +88,7 @@ def _attention(attn, parts: list, quant: bool) -> None:
     parts += lin(attn.out.weight, attn.out.bias, quant)
 
 
-def _rnn(rnn, lstm: bool, parts: list, quant: bool) -> None:
+def _rnn(rnn, lstm: bool, parts: list, quant: int) -> None:
     if rnn.num_layers != 1:
         raise ValueError('C-шаг: по одной ячейке на слой')
     if lstm:
@@ -79,7 +97,7 @@ def _rnn(rnn, lstm: bool, parts: list, quant: bool) -> None:
         parts += lin(rnn.weight_ih_l0, rnn.bias_ih_l0, quant) + lin(rnn.weight_hh_l0, rnn.bias_hh_l0, quant)
 
 
-def member_arrays(model, quant: bool = False) -> tuple[list[int], list[np.ndarray]]:
+def member_arrays(model, quant: int = 0) -> tuple[list[int], list[np.ndarray]]:
     """(план без смещения, массивы в порядке чтения)."""
     parts: list[np.ndarray] = []
     # C получает 112 сырых чисел строки (у residual — ещё поток) и эмбеддингов входа не считает: их ширина
@@ -88,6 +106,17 @@ def member_arrays(model, quant: bool = False) -> tuple[list[int], list[np.ndarra
         if model.ema_scales or model.standardize or model.num_embed or model.a7_embed:
             raise ValueError('C-шаг: residual без EMA-входа, стандартизации и эмбеддингов входа')
         kind = TYPES[model.cell]
+        encoder = bool(model.ple_k or model.mlp is not None)
+        if encoder:
+            # Заголовок кодировщика (cstep.c, бит 2 в nscale): K, C, ширины MLP; затем lo, iw, μ и слои MLP.
+            if len(model.in_mlp) > 2:
+                raise ValueError('C-шаг: входной MLP не глубже двух слоёв')
+            widths = list(model.in_mlp) + [0] * (2 - len(model.in_mlp))
+            parts.append(np.array([model.ple_k, len(PLE_COLUMNS) if model.ple_k else 0, *widths], np.float32))
+            if model.ple_k:
+                parts += [_np(model.ple_lo), _np(model.ple_iw), _np(model.ple_mu)]
+            for layer in model.mlp or ():
+                parts += lin(layer.weight, layer.bias, quant)
         parts += lin(model.inp.weight, model.inp.bias, quant)
         for i, block in enumerate(model.blocks):
             parts.append(_np(block.norm1.weight))
@@ -98,10 +127,14 @@ def member_arrays(model, quant: bool = False) -> tuple[list[int], list[np.ndarra
             parts.append(_np(block.norm2.weight))
             parts += lin(block.up.weight, block.up.bias, quant) + lin(block.down.weight, block.down.bias, quant)
         v = _head(model.reg_head, parts, quant)
+        if model.cross_dim or model.bin_mode or model.clock_mode:
+            raise ValueError('C-шаг: ветки i1 → i0 (--cross-dim), BiN (--bin-mode) и часы событий (--clock-mode) '
+                             'не поддержаны')
         window, dim = (model.attn_window, model.attn_dim) if model.attn is not None else (0, 0)
-        # У residual поле nscale пустое — в нём флаг потока на входе (cstep.c: вход [x, x − prev]).
+        # У residual поле nscale пустое — в нём биты: 1 — поток на входе [x, x − prev], 2 — кодировщик входа.
         plan = [kind, model.inp.in_features, model.inp.out_features, model.hidden,
-                model.blocks[0].up.out_features, v, len(model.blocks), window, dim, int(model.diff_input)]
+                model.blocks[0].up.out_features, v, len(model.blocks), window, dim,
+                int(model.diff_input) | (2 if encoder else 0)]
     elif isinstance(model, RecurrentStack):
         if (model.ema_scales or model.standardize or model.num_embed or model.a7_embed or model.side is not None
                 or model.cell not in TYPES):
@@ -128,7 +161,7 @@ def member_arrays(model, quant: bool = False) -> tuple[list[int], list[np.ndarra
     return plan, parts
 
 
-def export(models, blend, quant: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def export(models, blend, quant: int = 0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """→ (plan int32, weights float32, blend float32) для `cinit`."""
     if len(models) != len(blend):
         raise ValueError('по весу смешивания на участника')

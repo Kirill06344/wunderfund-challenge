@@ -1,0 +1,10 @@
+note: "H16 (07.10), сид 1: sLSTM (xLSTM) вместо LSTM в R + поток — 1 блок, 4 головы по 24 (hidden 96, как у контроля), экспоненциальный вход со стабилизатором, FFN 256, распределительная голова. Обучение — цикл по строкам (TorchScript), шаг CPU ~48× дороже LSTM: скрин ~3 GPU-ч. Контроль — R + поток того же сида (wnn-res-2000-b1-l96-distmse-diff), полный valid через ONNX"
+extends: res1-distmse-diff.yaml
+slug: wnn-slstm-2000-h4d24-distmse-diff
+kaggle:
+  timeout_minutes: 600
+train:
+  arch: slstm
+  hidden: 0
+  gdn_heads: 4
+  gdn_head_dim: 24

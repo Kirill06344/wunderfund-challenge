@@ -1,0 +1,6 @@
+note: "Опыт 1 (06.10, вес добавленного периода): W + поток + SWA, сид 1, train + valid_half0, add_data_weight 2. Оценка — на valid_half1 (C, half_eval), пара w1 ↔ w2 того же фолда; склейка фолдов — весь valid"
+extends: reslstm1-h256-distmse-diff-trval-swa.yaml
+slug: wnn-reslstm1-h256-distmse-diff-vf0-w2-swa
+train:
+  add_data_seqs: valid_half0.npy
+  add_data_weight: 2.0

@@ -40,3 +40,24 @@ def test_concat_rows_matches_numpy():
     assert len(joined) == 5
     np.testing.assert_array_equal(np.asarray(joined[[0, 3, 4]]), full[[0, 3, 4]])
     np.testing.assert_array_equal(np.asarray(joined[1:4]), full[1:4])
+
+
+def test_concat_rows_subset_of_added_sequences():
+    # --add-data-seqs: выборка посл. добавленного набора лениво, вложенно в склейку с train
+    a, b = features(3, 50, 1), features(6, 50, 2)
+    keep = np.array([0, 2, 5])
+    joined = ConcatRows([a, ConcatRows([b[i:i + 1] for i in keep])])
+    full = np.concatenate([a, b[keep]])
+    assert joined.shape == full.shape
+    np.testing.assert_array_equal(np.asarray(joined[[1, 3, 5]]), full[[1, 3, 5]])
+    np.testing.assert_array_equal(np.asarray(joined[2:6]), full[2:6])
+    np.testing.assert_array_equal(joined[4, 10:20], full[4, 10:20])
+
+
+def test_valid_folds_cover_valid_once():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / 'src' / 'seqsplits'
+    halves = [np.load(root / f'valid_half{k}.npy') for k in range(2)]
+    joined = np.concatenate(halves)
+    assert len(joined) == 1873 and len(np.unique(joined)) == 1873
+    assert all(np.all(np.diff(h) > 0) for h in halves)

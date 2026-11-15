@@ -27,10 +27,16 @@
 """
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn as nn
 
 N_FEATURES = 112
+I0_WIDTH = 52  # колонки i0 — 0…51, i1 — 52…103 (utils.FEATURE_COLUMNS)
+CROSS_KEEP = 15.0 / 16.0  # β EMA потока i1 в ветке H10
+BIN_WINDOW, BIN_EPS, BIN_CLIP = 32, 1e-6, 8.0  # окно, eps и клип z ветки BiN (H23)
+CLOCK_SCALES, CLOCK_LOG = (16.0, 256.0), math.log1p(20000.0)  # горизонты частот и нормировка возраста (H24)
 N_TARGETS = 2
 A7_INDEX = 111  # a7 в utils.FEATURE_COLUMNS: дискретный, 108 значений на valid
 PLP_DIM = 4     # выходов на колонку у `plpK`
@@ -231,8 +237,37 @@ class StackBase(nn.Module):
 
     def __init__(self, standardize: bool = False, ema_scales: tuple = (),
                  num_embed: str = '', a7_embed: int = 0, vol_scales: tuple = (), diff_input: bool = False,
-                 vol_only: bool = False):
+                 vol_only: bool = False, cross_dim: int = 0, cross_product: bool = False, bin_mode: str = '',
+                 clock_mode: str = ''):
         super().__init__()
+        # Часы событий (`--clock-mode`, H24): на колонку — log1p(строк с её последнего изменения)/CLOCK_LOG и EMA
+        # индикатора изменения на горизонтах CLOCK_SCALES. Изменение — по значениям, округлённым до float16: train
+        # хранится во float16, valid и сервер — float32, иначе на инференсе событий больше, чем в обучении.
+        # `ctl` — та же ветка × 0 (контроль с той же шириной и весами), `use` — включена. Состояния `cage`, `crate`.
+        if clock_mode not in ('', 'ctl', 'use'):
+            raise ValueError(f'--clock-mode: ctl или use, а не {clock_mode!r}')
+        if clock_mode and not diff_input:
+            raise ValueError('--clock-mode — только с --diff-input')
+        self.clock_mode = clock_mode
+        # Причинная BiN (`--bin-mode`, H23): к входу — ветка 112 по окну последних BIN_WINDOW строк (включая
+        # текущую): z = clip((x − mean)/sqrt(var + eps)), затем `learned` — γ_t·z + β_t и нормировка того же z по
+        # каналам строки γ_f·ẑ + β_f, смешанные λ; `fixed` — только z (параметры заморожены в тождестве);
+        # `off` — ветка × 0 (контроль с той же шириной и весами). Окно — состояние `nwin` (B, W − 1, 112).
+        if bin_mode not in ('', 'off', 'fixed', 'learned'):
+            raise ValueError(f'--bin-mode: off, fixed или learned, а не {bin_mode!r}')
+        if bin_mode and not diff_input:
+            raise ValueError('--bin-mode — только с --diff-input')
+        self.bin_mode = bin_mode
+        # Ветка i1 → i0 (`--cross-dim`, H10): проекция текущей i0 [x, Δx] → K, причинная EMA (β = 15/16)
+        # проекции потока i1 Δx → K; на вход сети — [p0, m_{t−1}, gate·p0 ⊙ m_{t−1}]. Контроль
+        # (`cross_product` выкл.) — та же ширина и те же веса, слот произведения умножен на 0.
+        # Модули ветки создаёт `build_cross()` после ствола.
+        if cross_dim and not diff_input:
+            raise ValueError('--cross-dim — только с --diff-input')
+        self.cross_dim = cross_dim
+        self.cross_product = cross_product
+        self.cross_i0 = None
+        self.cross_i1 = None
         # Только масштаб (`--vol-only`): к сырым признакам — одна EMA-волатильность, без отклонений от EMA
         # (отклонения у RNN давали паритет). Уровень EMA первой шкалы живёт в состоянии лишь ради |x − EMA|.
         self.vol_only = vol_only
@@ -326,7 +361,82 @@ class StackBase(nn.Module):
     def input_width(self) -> int:
         deviations = 0 if self.vol_only else len(self.ema_scales)
         return (N_FEATURES * (1 + deviations + len(self.vol_scales) + int(self.diff_input))
-                + self.embed_width + self.a7_embed)
+                + self.embed_width + self.a7_embed + 3 * self.cross_dim + (N_FEATURES if self.bin_mode else 0)
+                + (N_FEATURES * (1 + len(CLOCK_SCALES)) if self.clock_mode else 0))
+
+    def build_clock(self) -> None:
+        """Буферы часов событий (параметров нет) — после всех модулей ствола."""
+        if not self.clock_mode:
+            return
+        keep = torch.tensor([1.0 - 1.0 / s for s in CLOCK_SCALES], dtype=torch.float32)
+        self.register_buffer('clock_keep', keep.repeat_interleave(N_FEATURES).view(1, 1, -1))
+        self.register_buffer('clock_gate', torch.tensor(1.0 if self.clock_mode == 'use' else 0.0))
+
+    def clock_features(self, out, shifted, age, rate):
+        """[log1p(возраст)/CLOCK_LOG, частоты изменений] и хвосты состояний (B, 1, 112), (B, 1, 112·K)."""
+        half = lambda t: t.to(torch.float16).to(t.dtype)
+        changed = (half(out) != half(shifted)).to(out.dtype)
+        steps = out.shape[1]
+        if steps == 1:
+            new_age = (age + 1.0) * (1.0 - changed)
+        else:
+            # Возраст на шаге t чанка: t − позиция последнего изменения ≤ t, а без изменений — возраст до чанка + t.
+            pos = torch.arange(1, steps + 1, device=out.device, dtype=out.dtype).view(1, steps, 1)
+            last = torch.cummax(changed * pos, dim=1).values
+            new_age = torch.where(last > 0, pos - last, age + pos)
+        rates, next_rate = self.ema_run(torch.cat([changed] * len(CLOCK_SCALES), -1), rate, self.clock_keep)
+        feat = torch.cat([torch.log1p(new_age) / CLOCK_LOG, rates], -1) * self.clock_gate
+        return feat, new_age[:, -1:], next_rate
+
+    def build_bin(self) -> None:
+        """Параметры ветки BiN — после всех модулей ствола; у `fixed`/`off` заморожены в тождестве."""
+        if not self.bin_mode:
+            return
+        learn = self.bin_mode == 'learned'
+        self.bin_gt = nn.Parameter(torch.ones(N_FEATURES), requires_grad=learn)
+        self.bin_bt = nn.Parameter(torch.zeros(N_FEATURES), requires_grad=learn)
+        self.bin_gf = nn.Parameter(torch.ones(N_FEATURES), requires_grad=learn)
+        self.bin_bf = nn.Parameter(torch.zeros(N_FEATURES), requires_grad=learn)
+        self.bin_mix = nn.Parameter(torch.tensor([1.0, 0.0]), requires_grad=learn)
+        self.register_buffer('bin_gate', torch.tensor(0.0 if self.bin_mode == 'off' else 1.0))
+
+    def bin_features(self, out, window):
+        """Ветка BiN по окну [хвост состояния, чанк] и новый хвост (B, W − 1, 112)."""
+        full = torch.cat([window, out], 1)
+        steps = out.shape[1]
+        # Статистики окна — константы данных (вход без градиента); на шаге (T = 1) окно — весь `full`.
+        with torch.no_grad():
+            if steps == 1:
+                mean = full.mean(1, keepdim=True)
+                var = ((full - mean) ** 2).mean(1, keepdim=True)
+            else:
+                rows = full.unfold(1, BIN_WINDOW, 1)  # (B, T, 112, W) — вид без копии
+                mean = rows.mean(-1)
+                var = ((rows - mean.unsqueeze(-1)) ** 2).mean(-1)
+        z = ((out - mean) * torch.rsqrt(var + BIN_EPS)).clamp(-BIN_CLIP, BIN_CLIP)
+        zt = self.bin_gt * z + self.bin_bt
+        zm = z.mean(-1, keepdim=True)
+        zf = (z - zm) * torch.rsqrt(((z - zm) ** 2).mean(-1, keepdim=True) + BIN_EPS)
+        zf = self.bin_gf * zf + self.bin_bf
+        branch = self.bin_gate * (self.bin_mix[0] * zt + self.bin_mix[1] * zf)
+        return branch, full[:, full.shape[1] - (BIN_WINDOW - 1):]
+
+    def build_cross(self) -> None:
+        """Модули ветки i1 → i0 — после всех модулей ствола (см. `__init__`)."""
+        if not self.cross_dim:
+            return
+        self.cross_i0 = nn.Linear(2 * I0_WIDTH, self.cross_dim)
+        self.cross_i1 = nn.Linear(I0_WIDTH, self.cross_dim, bias=False)
+        self.register_buffer('cross_keep', torch.full((1, 1, self.cross_dim), CROSS_KEEP))
+        self.register_buffer('cross_gate', torch.tensor(1.0 if self.cross_product else 0.0))
+
+    def cross_features(self, out, delta, mem):
+        """[p0, m_{t−1}, gate·p0 ⊙ m_{t−1}] и хвост EMA потока i1 (B, 1, K)."""
+        p0 = self.cross_i0(torch.cat([out[..., :I0_WIDTH], delta[..., :I0_WIDTH]], -1))
+        u = self.cross_i1(delta[..., I0_WIDTH:2 * I0_WIDTH])
+        running, next_mem = self.ema_run(u, mem, self.cross_keep)
+        before = torch.cat([mem, running[:, :-1]], 1) if u.shape[1] > 1 else mem
+        return torch.cat([p0, before, self.cross_gate * p0 * before], -1), next_mem
 
     def build_embeddings(self, a7_count: int = 0) -> None:
         """Параметры эмбеддингов — после всех модулей сети (см. `__init__`)."""
@@ -459,7 +569,23 @@ class StackBase(nn.Module):
         if self.diff_input:
             prev = states[self.n_net_states]
             shifted = torch.cat([prev, out[:, :-1]], 1) if out.shape[1] > 1 else prev
-            return torch.cat([out, out - shifted], -1), (out[:, -1:],)
+            delta = out - shifted
+            parts, trailing, at = [out, delta], [out[:, -1:]], self.n_net_states + 1
+            if self.cross_dim:
+                cross, next_mem = self.cross_features(out, delta, states[at])
+                parts.append(cross)
+                trailing.append(next_mem)
+                at += 1
+            if self.bin_mode:
+                branch, next_window = self.bin_features(out, states[at])
+                parts.append(branch)
+                trailing.append(next_window)
+                at += 1
+            if self.clock_mode:
+                clock, next_age, next_rate = self.clock_features(out, shifted, states[at], states[at + 1])
+                parts.append(clock)
+                trailing += [next_age, next_rate]
+            return torch.cat(parts, -1), tuple(trailing)
         if not self.ema_scales:
             return out, ()
         out, next_ema = self.augment(out, states[self.n_net_states])
@@ -478,11 +604,20 @@ class StackBase(nn.Module):
 
     def trailing_state_names(self):
         """Состояния входного конвейера после состояний сети: EMA или прошлая строка для потока."""
-        return ('prev',) if self.diff_input else self.ema_state_names()
+        if self.diff_input:
+            return (('prev',) + (('xmem',) if self.cross_dim else ()) + (('nwin',) if self.bin_mode else ())
+                    + (('cage', 'crate') if self.clock_mode else ()))
+        return self.ema_state_names()
 
     def trailing_zero_state(self, batch: int, device):
         if self.diff_input:
-            return (torch.zeros((batch, 1, N_FEATURES), device=device),)
+            prev = (torch.zeros((batch, 1, N_FEATURES), device=device),)
+            mem = (torch.zeros((batch, 1, self.cross_dim), device=device),) if self.cross_dim else ()
+            win = (torch.zeros((batch, BIN_WINDOW - 1, N_FEATURES), device=device),) if self.bin_mode else ()
+            clock = ((torch.zeros((batch, 1, N_FEATURES), device=device),
+                      torch.zeros((batch, 1, N_FEATURES * len(CLOCK_SCALES)), device=device))
+                     if self.clock_mode else ())
+            return prev + mem + win + clock
         return self.ema_zero_state(batch, device)
 
     # ── голова ──────────────────────────────────────────────────────────────

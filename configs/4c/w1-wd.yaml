@@ -1,0 +1,5 @@
+note: "Раунд 1, одно отличие от w1-ctl: weight decay 0.1 только на матрицы. У напарника wd 0.1 +0.0007 в ансамбле, +0.0018 на паре; их 4c его не видел — судья LB"
+extends: w1-ctl.yaml
+train:
+  weight_decay: 0.1
+  wd_matrices_only: true

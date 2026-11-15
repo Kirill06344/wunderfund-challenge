@@ -1,9 +1,18 @@
-Результаты прогонов. Не версионируется (`.gitignore`), числа из них — в `docs/results/`.
+# Артефакты запусков
 
-| где | что |
+Приватные/производные данные, не версионируются. Агрегированные результаты — [docs/results/](../docs/results/README.md).
+
+| путь | что хранится |
 |---|---|
-| `<slug>/` | прогон: `model/` (веса, ONNX, `training_log.json`), `config.yaml`, `train.log` (запуск), `<slug>.log` (лог ядра Kaggle), `valid_best.log` / `valid_last.log` / `validate.out` (полный valid) |
-| `candidates/<имя>/` | собранный кандидат: `solution.py` + `model.onnx` (`scripts/04_candidate*.sh`) |
-| `submissions/<имя>.zip` | архивы сабмитов; что отправлено и с каким LB — `docs/results/submissions.md` |
-| `misc/` | разовое: скореры, логи заливок, логи valid без своей папки |
-| `.kaggle/` | служебное: стабы ядер и заливка кода (`tools/kaggle_train.py`) |
+| `<slug>/model/` | `training_log.json`, checkpoint `.pt`, экспорт `.onnx` |
+| `<slug>/config.yaml` | разрешённый конфиг запуска |
+| `<slug>/*.log` | обучение, Kaggle, локальная оценка |
+| `preds/` | прогнозы `.npy`, метаданные отбора и fingerprints |
+| `candidates/<name>/` | `solution.py`, `cstep.c`, `cstep.npz`, `members.json` или ONNX-кандидат |
+| `submissions/<name>.zip` | собранные архивы; отправка и score — в журнале submissions |
+| `queue/` | скрипты и логи очередей |
+| `.kaggle/` | служебная сборка и реестр активных ядер |
+| `review_*`, `research_*`, `*_audit_*` | воспроизводимые численные проверки исторических составов |
+
+Не удалять веса/дампы из-за остановки гипотезы без отдельного решения: они нужны для повторной оценки
+и воспроизводимости. Старый каталог проверки не содержит актуальную очередь задач.

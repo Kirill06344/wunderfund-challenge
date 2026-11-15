@@ -1,0 +1,5 @@
+note: "H24 (07.10), сид 1: R + поток + часы событий — на колонку log1p(строк с последнего изменения) и EMA индикатора изменения 16/256 (изменение по значениям, округлённым до float16). Рука use: ветка включена. Пара ctl ↔ use, полный valid через ONNX"
+extends: res1-distmse-diff.yaml
+slug: wnn-res-2000-b1-l96-distmse-diff-clock-use
+train:
+  clock_mode: "use"

@@ -1,0 +1,6 @@
+note: "H10 (06.10), сид 2: R + поток + ветка i1 → i0 K=8 — [p0, m_{t−1}, gate·p0 ⊙ m_{t−1}], EMA потока i1 β=15/16. Рука prod: произведение включено. Пара ctl ↔ prod одного сида, полный valid через ONNX (C ветку не поддерживает)"
+extends: res1-distmse-diff-s2.yaml
+slug: wnn-res-2000-b1-l96-distmse-diff-cross8-prod-s2
+train:
+  cross_dim: 8
+  cross_product: true

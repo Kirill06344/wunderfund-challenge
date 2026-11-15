@@ -6,6 +6,7 @@
 `--odd` — только нечётные посл. valid: чистая оценка моделей с весом по маске (предсказатель маски учился на чётных).
 `--route K` — вариант только в классе K (0…3 = u 0.1254 / 0.2413 / 0.4685 / 0.6569), иначе база. Класс посл. — по
 наименьшему ненулевому |y| (на инференсе его даёт warm-up, 99.8%).
+`--seqs <файл>` — только посл. из src/seqsplits/ (дальняя половина 4c: valid_far4c.npy).
 `--boot N` — парный bootstrap по целым посл. (N выборок): 95%-интервал Δ вариант − база для скоримых и вне маски,
 одиночно и в составе. Интервал условен на обученных моделях: разброс сидов и смену периода он не включает.
 """
@@ -15,6 +16,7 @@ ap = argparse.ArgumentParser(); ap.add_argument('base'); ap.add_argument('varian
 ap.add_argument('--odd', action='store_true'); ap.add_argument('--route', type=int, default=-1)
 ap.add_argument('--others', nargs='*', default=[], help='напарники состава (слаги), среднее 1/N')
 ap.add_argument('--boot', type=int, default=0, help='парный bootstrap по посл.: число выборок (0 — нет)')
+ap.add_argument('--seqs', default='', help='только посл. из src/seqsplits/<файл> (напр. valid_far4c.npy — судья протокола 4c)')
 a = ap.parse_args()
 P = Path('runs/preds'); meta = np.load(P / 'meta.npz')
 y_raw = meta['y'].astype(np.float64); Y = np.clip(y_raw, -2, 2); S = meta['scored']; seq = meta['seq']
@@ -33,7 +35,9 @@ base = np.load(P / f'{a.base}.npy').astype(np.float64); var = np.load(P / f'{a.v
 if a.route >= 0:
     var = np.where((cls == a.route)[:, None], var, base)
 rows = (seq % 2 == 1) if a.odd else np.ones(len(seq), bool)
-print(f'строки: {"нечётные посл." if a.odd else "весь valid"}' + (f', вариант только в классе {U[a.route]}' if a.route >= 0 else ''))
+if a.seqs:
+    rows &= np.isin(seq, np.load(Path('src/seqsplits') / a.seqs))
+print(f'строки: {a.seqs if a.seqs else "нечётные посл." if a.odd else "весь valid"}' + (f', вариант только в классе {U[a.route]}' if a.route >= 0 else ''))
 print('| | скоримые | вне маски | ' + ' | '.join(f'u={u}' for u in U) + ' |')
 for name, pr in (('база', base), ('вариант', var)):
     print(f'| {name} | {gwp(pr, rows & S):.5f} | {gwp(pr, rows & ~S):.5f} | ' + ' | '.join(f'{gwp(pr, rows & S & (cls == c)):.4f}' for c in range(4)) + ' |')

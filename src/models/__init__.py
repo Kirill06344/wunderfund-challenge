@@ -1,8 +1,8 @@
 """Реестр архитектур.
 
 Добавить новую — значит написать наследника `StackBase` (контракт описан там)
-и вписать фабрику сюда. Ни трейнер, ни экспорт, ни скореры, ни `solution.py`
-о конкретных архитектурах не знают.
+и вписать фабрику сюда. Параметры CLI и восстановления checkpoint задаются
+в train.py и checkpoints.py; поддержку C-экспорта проверять отдельно в cexport.py.
 """
 from __future__ import annotations
 
@@ -11,11 +11,14 @@ from .recurrent import CELLS, RecurrentStack
 from .event import EventStack
 from .mamba import MambaStack
 from .mlp import MLPStack
+from .mlplob import MLPLOBStack
+from .gdn import GDNStack
+from .slstm import SLSTMStack
 from .residual import ResidualStack
 from .ssm import SSMStack, diagonal_scan
 from .tcn import TCNStack, ZeroStateWrapper
 
-ARCHITECTURES = ('gru', 'lstm', 'milstm', 'ssm', 'ssm-lstm', 'tcn', 'res-lstm', 'res-gru', 'mlp', 'mamba', 'event')
+ARCHITECTURES = ('gru', 'lstm', 'milstm', 'ssm', 'ssm-lstm', 'tcn', 'res-lstm', 'res-gru', 'mlp', 'mamba', 'event', 'mlplob', 'gdn', 'slstm')
 
 
 def build(arch: str, hidden: int, layers: int, standardize: bool = False,
@@ -41,6 +44,21 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
             raise ValueError('event: только --hidden, --layers, --ema-scales, --vol-scales, --event-hidden, '
                              '--event-in, --dist')
         return EventStack(hidden=hidden, layers=layers, ema_scales=ema_scales, dist_bins=dist_bins, **extra)
+    if arch == 'slstm':
+        if standardize or ema_scales or head_hidden or dropout or num_embed or a7_embed or side_mlp or heads > 1 \
+                or set(extra) - {'d_model', 'ffn', 'mem_heads', 'head_dim', 'diff_input'}:
+            raise ValueError('slstm: только --layers, --d-model, --ffn, --gdn-heads, --gdn-head-dim, --diff-input, --dist')
+        return SLSTMStack(layers=layers, dist_bins=dist_bins, **extra)
+    if arch == 'gdn':
+        if standardize or ema_scales or head_hidden or dropout or num_embed or a7_embed or side_mlp or heads > 1 \
+                or set(extra) - {'d_model', 'ffn', 'mem_heads', 'head_dim', 'diff_input'}:
+            raise ValueError('gdn: только --layers, --d-model, --ffn, --gdn-heads, --gdn-head-dim, --diff-input, --dist')
+        return GDNStack(layers=layers, dist_bins=dist_bins, **extra)
+    if arch == 'mlplob':
+        if standardize or ema_scales or head_hidden or dropout or num_embed or a7_embed or side_mlp or heads > 1 \
+                or set(extra) - {'window', 'd_model', 'time_hidden', 'feat_hidden'}:
+            raise ValueError('mlplob: только --lob-window, --d-model, --layers, --lob-time-hidden, --ffn, --dist')
+        return MLPLOBStack(layers=layers, dist_bins=dist_bins, **extra)
     if side_mlp or heads > 1 or (dist_bins and not arch.startswith('res-') and arch != 'mlp'):
         raise ValueError(f'{arch}: --side-mlp и --heads есть только у gru/lstm/milstm, --dist — ещё у res-* и mlp')
     if arch == 'mlp':
@@ -71,6 +89,6 @@ def build(arch: str, hidden: int, layers: int, standardize: bool = False,
     raise ValueError(f'неизвестная архитектура {arch!r}, есть {ARCHITECTURES}')
 
 
-__all__ = ['ARCHITECTURES', 'EventStack', 'MambaStack', 'MLPStack', 'N_FEATURES', 'N_TARGETS', 'RecurrentStack', 'ResidualStack',
+__all__ = ['ARCHITECTURES', 'EventStack', 'MambaStack', 'GDNStack', 'MLPLOBStack', 'SLSTMStack', 'MLPStack', 'N_FEATURES', 'N_TARGETS', 'RecurrentStack', 'ResidualStack',
            'RegimeDistHead', 'SSMStack', 'SplitHead', 'StackBase', 'TCNStack', 'ZeroStateWrapper', 'build',
            'diagonal_scan']

@@ -1,0 +1,3 @@
+note: "То же, что reslstm3-d128-distmse-trval-swa (B3 d128, train+valid, сид 1, SWA), под новым слагом: ядро со старым слагом 07.10 ночью шесть раз подряд падало ERROR до первой строки (зонд GPU + те же датасеты проходил)"
+extends: reslstm3-d128-distmse-trval-swa.yaml
+slug: wnn-reslstm3-d128-distmse-trval-swa-r2

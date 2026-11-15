@@ -5,6 +5,9 @@
 Прогон построчный, тем же движком, что уйдёт в сабмит (`CEnsemble`), посл. делятся между процессами.
 Пишет `runs/preds/<name>.npy` — дальше `ensemble_combos.py` / `blend_weights.py` как с любой выгрузкой —
 и печатает GWP: скоримые, required (по выборке dump_preds: все скоримые + каждая 10-я нескоримая), вне маски.
+
+`ONLY_SEQS=valid_far4c.npy` — как у dump_preds.py: считать только посл. из src/seqsplits/<файл>, строки остальных — NaN,
+GWP — по посчитанным; оценивать такую выгрузку только `half_eval.py --seqs <тот же файл>`.
 """
 from __future__ import annotations
 
@@ -64,19 +67,25 @@ def main():
     name = a.name or Path(a.candidate).name
     meta = np.load(OUT / 'meta.npz')
     groups = range(pq.ParquetFile(ROOT / 'datasets/valid.parquet').num_row_groups)
+    only = os.environ.get('ONLY_SEQS', '')
+    keep = set(np.load(ROOT / 'src' / 'seqsplits' / only).tolist()) if only else set(groups)
     with Pool(a.workers) as pool:
-        parts = dict(pool.imap_unordered(run_group, [(a.candidate, g, a.f16_input) for g in groups],
+        parts = dict(pool.imap_unordered(run_group, [(a.candidate, g, a.f16_input) for g in groups if g in keep],
                                          chunksize=4))
-    preds = np.concatenate([parts[g] for g in groups])
+    rows = np.bincount(meta['seq'], minlength=len(groups))
+    preds = np.concatenate([parts[g] if g in parts else np.full((rows[g], 2), np.nan, np.float32) for g in groups])
     if len(preds) != len(meta['y']):
         raise SystemExit(f'строк {len(preds)} против {len(meta["y"])} в meta.npz')
     np.save(OUT / f'{name}.npy', preds)
     # Из чего получена выгрузка: файлы кандидата (веса, движок, состав) и meta.npz — `<имя>.json` рядом.
     source = fingerprint(*sorted(p for p in Path(a.candidate).iterdir() if p.is_file()), OUT / 'meta.npz')
-    record(OUT / f'{name}.npy', {**source, **({'f16_input': True} if a.f16_input else {})})
+    record(OUT / f'{name}.npy', {**source, **({'f16_input': True} if a.f16_input else {}),
+                                 **({'only_seqs': only} if only else {})})
     y, scored = meta['y'], meta['scored']
+    done = np.isfinite(preds[:, 0])
 
     def gwp(rows):
+        rows = rows & done
         return np.mean([weighted_pearson(y[rows, j], preds[rows, j]) for j in range(2)])
     print(f'{name}: скоримые {gwp(scored):.5f} | выборка required {gwp(np.ones_like(scored)):.5f} | '
           f'вне маски {gwp(~scored):.5f}')

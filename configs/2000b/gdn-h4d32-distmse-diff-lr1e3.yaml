@@ -1,0 +1,5 @@
+note: "H16 (07.10), сид 1: Gated DeltaNet 4×32 с шагом 1e-3 вместо 2e-3. У базового GDN loss train ниже, чем у R + поток, а отложка хуже и падает на отжиге — проверка, лечит ли меньший шаг"
+extends: gdn-h4d32-distmse-diff.yaml
+slug: wnn-gdn-2000-h4d32-distmse-diff-lr1e3
+train:
+  lr: 1.0e-3

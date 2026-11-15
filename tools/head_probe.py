@@ -27,7 +27,7 @@ import pyarrow.parquet as pq  # noqa: E402
 import torch  # noqa: E402
 
 from dump_preds import OUT as PREDS, cached, fingerprint, record, selection  # noqa: E402
-from reexport import rebuild  # noqa: E402
+from src.checkpoints import rebuild  # noqa: E402
 from score_batch import read_sequence  # noqa: E402
 
 TICKS = np.array([0.1254, 0.2413, 0.4685, 0.6569])

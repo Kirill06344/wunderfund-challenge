@@ -1,140 +1,105 @@
-# Runbook — полный цикл одной итерации
+# Runbook: от конфига до проверенного архива
 
-## Коротко: четыре скрипта
+Запускать из корня репозитория через `.venv/bin/python`. Ниже шаблоны:
+`<run>`, `<candidate>`, `<control>` заменить своими именами, checkpoint указывать явно.
+Обучение/загрузка на Kaggle и отправка на платформу — отдельные действия, не проверки документации.
 
-    scripts/01_subset.sh 2000 2                      # собрать + залить
-    scripts/02_train.sh wnn-gru-2000 wnn-subset-2000 12 100
-    scripts/03_validate.sh wnn-gru-2000              # обе модели на полном valid
-    scripts/04_candidate.sh wnn-gru-2000 best        # проверки + архив
+## 1. Зафиксировать опыт
 
-Каждый печатает следующую команду. Отправка архива — руками через сайт,
-после скоринга число идёт в свою тему [results/](results/README.md), гипотезы — в [plan.md](plan.md).
-Ниже — что именно они делают и как то же самое запустить по шагам.
+Заполнить карточку [протокола](experiment_protocol.md), проверить [реестр](../hypothesis.md)
+и [очередь](plan.md), затем создать YAML в `configs/`. Секция `extends` относительна файлу;
+`train` содержит аргументы `src.train`. [Конфиги](../configs/README.md).
 
----
+```bash
+.venv/bin/python tools/kaggle_train.py --config configs/2000b/ctl.yaml --dry-run
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python -m pytest
+```
 
-Всё запускается из корня репозитория через `.venv/bin/python`, не системный
-питон. `<N>` — число последовательностей, `<slug>` — имя прогона.
+`--dry-run` не отправляет ядро. Сверить dataset, архитектуру, seed, checkpoint policy и кавычки
+в строковых YAML-значениях вроде `"off"`. Старые успешные проверки не покрывают новое изменение.
 
-## 1. Подвыборка (локально, ~1 мин на 2000)
+## 2. Подготовить данные, если нужного набора ещё нет
 
-    .venv/bin/python tools/make_subset.py --sequences 2000 --seed 2
+```bash
+.venv/bin/python tools/make_subset.py --sequences 2000 --seed 2
+.venv/bin/python tools/kaggle_upload.py --dir data/subset_2000
+```
 
-Кладёт `data/subset_2000/{features.npy,targets.npy,manifest.json}` и сам
-сверяет 5 случайных срезов с parquet. Размер: 4.48 МБ на последовательность.
+Загрузка создаёт **приватный** датасет. Не пересобирать существующий 2000b другим seed под тем же именем.
+Для mixed-исследования — [разбиение valid](training.md#какие-наборы-используются):
 
-## 2. Заливка на Kaggle (приватно, ~11 МБ/с)
+```bash
+.venv/bin/python tools/make_valid_folds.py
+```
 
-    .venv/bin/python tools/kaggle_upload.py --dir data/subset_2000
+Фолды влияют на provenance кода и eval; все участники смеси должны исключать оценочную половину.
 
-Датасет получит имя `badzhik/wnn-subset-2000`. Скрипт сам проверяет
-`isPrivate=true` и отсутствие в публичном поиске; 403 сразу после заливки — это
-«ещё создаётся», он повторит. Обновить существующий датасет: `--new-version`.
+## 3. Обучить или забрать готовый run
 
-## 3. Обучение (Kaggle T4, ~1.1 мин на эпоху на 1900 посл.)
+```bash
+.venv/bin/python tools/kaggle_train.py --config configs/2000b/ctl.yaml
+.venv/bin/python tools/kaggle_train.py --config configs/2000b/ctl.yaml --fetch-only
+```
 
-Эксперимент — это YAML в `configs/` (формат — `src/config.py`,
-раскладка — `configs/README.md`). Новый скрин на подвыборке — копия
-`configs/2000b/ctl.yaml` с одним отличием:
+Для другого исполнителя добавить `--runner-user <user> --runner-token <path>`.
+Владелец данных/кода — `badzhik`; известные исполнители `ripkob`, `uliabzh`, `freedjsuxgdhdhskal`.
+Файл токена передавать аргументом, содержимое не печатать и глобальный token environment не менять.
+Перед запуском проверить квоту/активные ядра. `--fetch-only` не является командой переобучения.
 
-    .venv/bin/python tools/kaggle_train.py --config configs/2000b/ple8.yaml --dry-run
-    .venv/bin/python tools/kaggle_train.py --config configs/2000b/ple8.yaml
+На выходе проверить `runs/<run>/config.yaml` и `model/training_log.json`: фактические данные,
+аргументы, code hash, число эпох/последовательностей, завершение и наличие нужного `.pt`.
+`model` выбран по отложке, `model_last` — последняя эпоха, `model_swa` — усреднение весов.
+Они не взаимозаменяемы. [Ловушки Kaggle](pitfalls.md#kaggle-запуск-код-и-аккаунты).
 
-`--dry-run` печатает слаг, датасеты и ключи ядра, ничего не заливая. Перед
-заливкой всегда идёт `pytest` по `tests/` (~1 с): красные тесты — ядро не
-запускается (`--skip-tests` — только осознанно). Разрешённый конфиг ложится
-в `runs/<slug>/config.yaml`.
+## 4. Выгрузить и сравнить прогнозы
 
-Сам соберёт ядро, отправит, дождётся и скачает результат в
-`runs/<slug>/model/`. Смотреть вживую — https://www.kaggle.com/badzhik/code
-(вкладка Logs). Если связь оборвалась, забрать готовое: `--fetch-only`.
+Для train-only моделей, не видевших valid:
 
-**Одновременно Kaggle держит только два батчевых GPU-ядра.** Третий push
-отвечает `Maximum batch GPU session count of 2 reached`, после чего
-`kaggle kernels status` отдаёт 404 — выглядит как падение ядра, хотя ядро
-просто не создалось. Два параллельных прогона идут с полной скоростью
-(10.1 и 10.6 мин против 13.5 у одиночного), так что два — рабочий режим.
+```bash
+.venv/bin/python tools/dump_preds.py <control>:model_swa <variant>:model_swa
+.venv/bin/python tools/half_eval.py <control>__model_swa <variant>__model_swa --boot 4000
+```
 
-Старый путь без конфига ещё работает — ключи тренера как есть через `--extra`:
+`--others <run> ...` у `half_eval` добавляет фиксированных напарников с равными весами.
+`--odd` относится к старой проверке mask-учителя, а **не** к новым стратифицированным valid-фолдам.
+Для новых фолдов отбирать сохранённые sequence IDs явно; не подменять их чётностью.
+Большие дампы запускать под лимитом памяти; B3 в ONNX обычно требует `DUMP_BATCH=16`.
 
-    .venv/bin/python tools/kaggle_train.py --slug wnn-gru-2000-h144 \
-        --data-slug wnn-subset-2000 --epochs 12 --holdout 100 \
-        --extra '--hidden 144 --chrono-init 1000'
+## 5. Экспортировать конечный C-кандидат
 
-На выходе `model.onnx` (лучшая эпоха по отложке) и `model_last.onnx`
-(последняя). Считать надо обе: отложка шумит.
+```bash
+.venv/bin/python tools/export_c.py --int8 --out runs/candidates/<candidate> \
+    <run-a>:model_swa <run-b>:model_swa
+.venv/bin/python tools/dump_preds_c.py runs/candidates/<candidate> --workers 2
+```
 
-## 4. Оценка на полном valid (~4 мин на модель)
+По умолчанию равные веса; при других указать `--weights` с суммой 1. `--int8-act` вместо `--int8` — целочисленное
+умножение (режим 2, [inference](inference.md)), в 1.6–1.8 раза быстрее.
+Точные run ID текущей пятёрки — [models.md](models.md).
+`dump_preds_c.py` использует `runs/preds/meta.npz`, который создаёт `dump_preds.py`.
+Для mixed-финалиста score прежнего valid — только техническая диагностика, не обобщающая способность.
+Исследовательские модели без C-поддержки сначала оценивать ONNX, не объявлять готовыми к сабмиту.
 
-    .venv/bin/python tools/score_batch.py --onnx runs/<slug>/model/model.onnx --quiet
+## 6. Проверить скорость, контракт и ZIP
 
-Быстрая прикидка на подвыборке: `--sequences 300` (~35 с), но сравнивать
-кандидатов только на одном и том же наборе — подвыборка смещает метрику.
+```bash
+taskset -c 3 .venv/bin/python tools/bench_latency.py \
+    --solution runs/candidates/<candidate>/solution.py --sequences 3
+.venv/bin/python tools/score_subset.py \
+    --solution runs/candidates/<candidate>/solution.py --sequences 3
+.venv/bin/python tools/make_submission.py \
+    --model runs/candidates/<candidate> --out runs/submissions/<candidate>.zip --sequences 2
+```
 
-## 5. Кандидат на сабмит
+Скорость — от сети с одним потоком BLAS/OMP. Ориентир C ~83 мкс, серверный запас ≤58 минут;
+старый ONNX-порог 32.6 мкс к C не относится. `make_submission` проверяет распакованный архив.
+Сабмит отправляется через сайт отдельным действием. Правила — [inference](inference.md).
 
-    mkdir -p runs/candidates/<N>
-    cp runs/<slug>/model/model.onnx runs/candidates/<N>/model.onnx
-    cp submission/solution.py       runs/candidates/<N>/solution.py
+## 7. Записать результат
 
-Три проверки, все обязательны:
+Таблицу обучения дополняет `tools/collect_result.py --write` (параметры через `--help`).
+Public, время сервера и архив записать в [submissions](results/submissions.md),
+эффект — в журнал темы, статус — в [гипотезы](../hypothesis.md).
+Если изменился лучший состав — обновить [models.md](models.md), выполненное убрать из [плана](plan.md).
 
-    # батчевый скорер совпадает с построчным (после каждого экспорта ONNX)
-    .venv/bin/python tools/check_batch_equiv.py \
-        --onnx runs/candidates/<N>/model.onnx \
-        --solution runs/candidates/<N>/solution.py --sequences 5
-
-    # латентность — только от сети, под taskset (скрипт сам откажется на батарее)
-    taskset -c 3 .venv/bin/python tools/bench_latency.py \
-        --solution runs/candidates/<N>/solution.py --sequences 3
-
-    # построчный контракт — финальная проверка перед сабмитом
-    .venv/bin/python tools/score_subset.py \
-        --solution runs/candidates/<N>/solution.py --sequences 3
-
-Бюджет: **≤32.6 мкс/строку**, не медленнее baseline в том же сеансе замера.
-
-## 6. Сборка архива
-
-    .venv/bin/python tools/make_submission.py \
-        --model runs/candidates/<N> --out runs/submissions/<N>.zip --sequences 2
-
-Проверяет контракт, детерминизм и автономность **из распакованной копии**,
-а не из репозитория. Дальше архив отправляется руками через сайт соревнования.
-
-## 7. Запись результата
-
-    .venv/bin/python tools/collect_result.py --run runs/<slug> \
-        --valid runs/<slug>/valid_best.log --sequences '1900 / 100' \
-        --us-per-row 32.23 --write
-
-Вписывает строку в таблицу [results/training.md](results/training.md). Скор с лидерборда и время сервера
-добавляются в таблицу сабмитов руками — их неоткуда взять скриптом.
-Отдельного скрипта-обёртки тут нет: шаг разовый и всё равно требует
-подставить числа глазами.
-
----
-
-## Что где лежит
-
-| | |
-|---|---|
-| эксперименты | `configs/<группа>/<имя>.yaml` |
-| тесты контракта | `tests/` (`.venv/bin/python -m pytest`) |
-| подвыборки | `data/subset_<N>/` (в git не попадают) |
-| прогоны обучения | `runs/<slug>/` (модель, конфиг, логи — см. `runs/README.md`) |
-| логи valid | `runs/<slug>/valid_*.log` |
-| кандидаты | `runs/candidates/<имя>/` |
-| архивы сабмитов | `runs/submissions/*.zip` |
-| числа по темам | `docs/results/` |
-| доки организаторов | `docs/vendor/` |
-
-## Типовые длительности
-
-| шаг | 200 посл. | 2000 посл. | весь train (10 607) |
-|---|---:|---:|---:|
-| сборка подвыборки | 5 с | 58 с | ~5 мин |
-| размер | 885 МБ | 8.9 ГБ | 47.5 ГБ |
-| заливка | 1.5 мин | 13.4 мин | ~72 мин |
-| обучение, 12 эпох | ~1.5 мин | 13.5 мин | ~75 мин |
-| полный valid | 4 мин | 4 мин | 4 мин |
+Старые `scripts/01…04*.sh` сохраняются для воспроизведения ONNX-пути; текущий основной путь выше — C/int8.

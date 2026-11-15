@@ -1,0 +1,13 @@
+note: "H22 (07.10), сид 2: компактный MLPLOB — [x, Δx] с нормировкой train, окно 16 строк → проекция 32 → 2 блока смешивания (по окну 16→32→16, по признакам 32→64→32) → распределительная голова; SWA 0.75. Кандидат на замену Md; пара — Md + SWA того же сида (mlp256-distmse-swa-s2), полный valid через ONNX"
+extends: ctl.yaml
+slug: wnn-mlplob-2000-w16-d32-distmse-swa-s2
+train:
+  arch: mlplob
+  hidden: 0
+  layers: 2
+  d_model: 32
+  ffn: 64
+  dist: true
+  dist_mse: 1.0
+  swa_start: 0.75
+  seed: 2

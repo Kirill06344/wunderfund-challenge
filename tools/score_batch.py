@@ -72,9 +72,9 @@ def rnn_state_names(graph) -> set:
 
 
 def orphan_states(graph, hidden_names: set) -> list:
-    """Состояния-входы, не принадлежащие op RNN: буферы TCN/внимания/Mamba, EMA."""
+    """Состояния-входы, не принадлежащие op RNN: буферы TCN/внимания/Mamba, EMA, матричная память (ранг 4)."""
     return [v.name for v in graph.input
-            if len(v.type.tensor_type.shape.dim) == 3
+            if len(v.type.tensor_type.shape.dim) >= 3
             and v.name != 'features' and v.name not in hidden_names]
 
 
@@ -89,7 +89,7 @@ def stepify(onnx_path: Path) -> bytes:
     hidden_names = rnn_state_names(graph)
     for value in list(graph.input) + list(graph.output):
         dims = value.type.tensor_type.shape.dim
-        if len(dims) != 3:
+        if len(dims) < 3:
             continue
         # Выход-состояние — с осью своего входа: у событийной памяти `next_event_h` — Where поверх Y_h, не сам Y_h.
         state = value.name[len('next_'):] if value.name.startswith('next_') else value.name

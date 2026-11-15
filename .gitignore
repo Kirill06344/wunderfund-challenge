@@ -18,6 +18,10 @@ checkpoints/
 *.f16
 *.memmap
 *.npy
+/models/
+/dist/
+# DOCX/PDF отчёта содержат токен HF, в git только README
+docs/coursework/report/
 
 # ── Окружение ──────────────────────────────────────────────────────────
 .venv/

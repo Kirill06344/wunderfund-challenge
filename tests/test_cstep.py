@@ -2,8 +2,10 @@
 
 Компилируется локальным gcc теми же флагами, что на сервере; без компилятора тест пропускается.
 """
+import ctypes
 import importlib.util
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -145,3 +147,46 @@ def test_export_refuses_input_embedding(arch, extra):
     model.reg_head.set_values(torch.tensor([-2.0, -0.5, 0.0, 0.7, 2.0]))
     with pytest.raises(ValueError, match='эмбеддингов входа'):
         export([model.eval()], [1.0])
+
+
+def int8_act_engine(tmp_path, models, blend, march=None):
+    """Движок в режиме 2 (int8-веса, u8-вход); march — собрать под этот набор инструкций, а не -march=native."""
+    solution = load_solution()
+    plan, weights, blend_arr = export(models, blend, quant=2)
+    np.savez(tmp_path / 'cstep.npz', plan=plan, weights=weights, blend=blend_arr)
+    shutil.copy(ROOT / 'submission' / 'cstep.c', tmp_path / 'cstep.c')
+    if march:
+        target = tmp_path / f'cstep_{march}.so'
+        flags = [f for f in solution.FLAGS if not f.startswith('-march')] + [f'-march={march}']
+        subprocess.run(['gcc', *flags, '-o', str(target), str(tmp_path / 'cstep.c'), '-lm'], check=True)
+        solution.build_library = lambda source, prebuilt: (ctypes.CDLL(str(target)), march)
+    return solution.CEnsemble(tmp_path)
+
+
+def test_c_step_int8_act_close_to_torch(tmp_path):
+    """Режим 2: ошибка — округление весов и квантование входа каждого слоя в u8 по его min/max."""
+    models = members()
+    blend = [1 / len(models)] * len(models)
+    engine = int8_act_engine(tmp_path, models, blend)
+    features = np.random.default_rng(2).standard_normal((1, 300, 112)).astype(np.float32)
+    expected = sum(w * torch_sequence(m, torch.from_numpy(features)) for w, m in zip(blend, models))
+    engine.reset()
+    got = np.stack([engine.step(row).copy() for row in features[0]])
+    assert np.abs(got - expected).max() < 0.05
+    assert np.corrcoef(got.ravel(), expected.ravel())[0, 1] > 0.995
+
+
+@pytest.mark.parametrize('march', ['x86-64-v3', 'x86-64'])
+def test_c_step_int8_act_paths_agree(tmp_path, march):
+    """Целочисленные суммы точные на любом пути (VNNI под -march=native, AVX2 pmaddwd, скалярный): сборки
+    расходятся только во float-части (FMA под -ffast-math), то есть на порядки меньше ошибки квантования."""
+    models = members()
+    blend = [1 / len(models)] * len(models)
+    features = np.random.default_rng(3).standard_normal((300, 112)).astype(np.float32)
+    runs = []
+    for sub, arch in (('native', None), (march, march)):
+        (tmp_path / sub).mkdir()
+        engine = int8_act_engine(tmp_path / sub, models, blend, arch)
+        engine.reset()
+        runs.append(np.stack([engine.step(row).copy() for row in features]))
+    assert np.abs(runs[0] - runs[1]).max() < 2e-3

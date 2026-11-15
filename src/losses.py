@@ -36,6 +36,23 @@ def weighted_mse(prediction, target, weight, norm: float | None = None):
     return (weight * (prediction - target) ** 2).sum() / total
 
 
+def weighted_pearson_loss(prediction, target, weight):
+    """1 − взвешенный Пирсон по всем строкам чанка, отдельно по таргетам, среднее.
+
+    Вес — |y| с множителями строки, как в метрике; центрирование — взвешенным средним чанка.
+    Вклад масштаба прогноза ноль: член учит только направление, масштаб держит MSE.
+    """
+    p = prediction.reshape(-1, N_TARGETS).float()
+    y = target.reshape(-1, N_TARGETS).float()
+    w = weight.reshape(-1, N_TARGETS).float()
+    total = w.sum(0).clamp_min(1e-8)
+    dy = y - (w * y).sum(0) / total
+    dp = p - (w * p).sum(0) / total
+    cov = (w * dy * dp).sum(0) / total
+    rho = cov / torch.sqrt((w * dy * dy).sum(0) / total * ((w * dp * dp).sum(0) / total) + 1e-12)
+    return (1.0 - rho).mean()
+
+
 def weighted_corr_loss(prediction, target, weight, scale_cap: float, scale_penalty: float):
     """Минус взвешенная корреляция на чанке + предохранитель на масштаб.
 

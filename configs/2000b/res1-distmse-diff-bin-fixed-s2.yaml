@@ -1,0 +1,5 @@
+note: "H23 (06.10), сид 2: R + поток + причинная BiN по окну 32 строк (z-score окна, клип 8). Рука fixed: фиксированный z-score, параметры заморожены. Тройка рук одного сида, полный valid через ONNX"
+extends: res1-distmse-diff-s2.yaml
+slug: wnn-res-2000-b1-l96-distmse-diff-bin-fixed-s2
+train:
+  bin_mode: "fixed"

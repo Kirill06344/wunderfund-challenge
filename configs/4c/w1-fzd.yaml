@@ -1,0 +1,5 @@
+note: "Раунд 1, одно отличие от w1-ctl: вес глубины полосы (1 + pos/50)^-2, pos — строк с изменения цен i0 (wMSE и CE). У напарника FZD +0.0010 на LB, 4c +0.002"
+extends: w1-ctl.yaml
+train:
+  stretch_w: 50
+  stretch_pow: 2

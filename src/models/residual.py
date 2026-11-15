@@ -22,7 +22,10 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-from .base import DistHead, N_TARGETS, RegimeDistHead, StackBase
+from .base import BIN_WINDOW, CLOCK_SCALES, DistHead, N_TARGETS, RegimeDistHead, StackBase
+
+# Колонки PLE: 22 цены и 22 объёма i0 (FEATURE_COLUMNS 0…43) — как у напарника.
+PLE_COLUMNS = tuple(range(44))
 from .recurrent import CELLS
 
 
@@ -137,7 +140,8 @@ class ResidualStack(StackBase):
                  num_embed: str = '', a7_embed: int = 0, a7_count: int = 0, dist_bins: int = 0,
                  attn_window: int = 0, attn_dim: int = 32, diff_input: bool = False,
                  ema_scales: tuple = (), vol_scales: tuple = (), vol_only: bool = False,
-                 dist_regime: bool = False):
+                 dist_regime: bool = False, cross_dim: int = 0, cross_product: bool = False, bin_mode: str = '',
+                 clock_mode: str = '', ple_k: int = 0, in_mlp: tuple = ()):
         if cell not in CELLS:
             raise ValueError(f'неизвестная ячейка {cell!r}')
         if ffn % 2:
@@ -145,10 +149,20 @@ class ResidualStack(StackBase):
         if ema_scales and not vol_only:
             raise ValueError('res-*: EMA-вход только как скользящий масштаб (--vol-only)')
         super().__init__(standardize=standardize, num_embed=num_embed, a7_embed=a7_embed,
-                         diff_input=diff_input, ema_scales=ema_scales, vol_scales=vol_scales, vol_only=vol_only)
+                         diff_input=diff_input, ema_scales=ema_scales, vol_scales=vol_scales, vol_only=vol_only,
+                         cross_dim=cross_dim, cross_product=cross_product, bin_mode=bin_mode,
+                         clock_mode=clock_mode)
         self.cell = cell
         self.hidden = hidden
-        self.inp = nn.Linear(self.input_width, d_model)
+        # Кодировщик входа (рецепт напарника): к [x, (Δx)] — PLE по PLE_K рампам на 44 колонки i0 (цены и объёмы),
+        # центрированный средним train, и входной MLP с ReLU по всему этому, приклеенный сбоку: [enc, MLP(enc)].
+        if (ple_k or in_mlp) and (ema_scales or num_embed or a7_embed or standardize or cross_dim or bin_mode
+                                  or clock_mode):
+            raise ValueError('--ple-i0/--in-mlp — без EMA-входа, эмбеддингов, стандартизации и веток H10/H23/H24')
+        self.ple_k = int(ple_k)
+        self.in_mlp = tuple(int(w) for w in in_mlp)
+        self.enc_width = self.input_width + len(PLE_COLUMNS) * self.ple_k
+        self.inp = nn.Linear(self.enc_width + (self.in_mlp[-1] if self.in_mlp else 0), d_model)
         self.blocks = nn.ModuleList(ResidualBlock(cell, d_model, hidden, ffn)
                                     for _ in range(layers))
         # Распределительная голова (--dist) — та же, что у RecurrentStack; иначе прежний Linear.
@@ -163,11 +177,46 @@ class ResidualStack(StackBase):
         self.attn_dim = attn_dim
         self.attn = (nn.ModuleList(WindowAttention(d_model, attn_dim, attn_window)
                                    for _ in range(layers)) if attn_window else None)
+        self.build_cross()
+        self.build_bin()
+        self.build_clock()
+        # Кодировщик — последним: без него выборка весов ствола из RNG та же, что раньше.
+        if self.ple_k:
+            shape = (len(PLE_COLUMNS), self.ple_k)
+            self.register_buffer('ple_lo', torch.zeros(shape))
+            self.register_buffer('ple_iw', torch.ones(shape))
+            self.register_buffer('ple_mu', torch.zeros(shape))
+        self.mlp = None
+        if self.in_mlp:
+            widths = (self.enc_width, *self.in_mlp)
+            self.mlp = nn.ModuleList(nn.Linear(a, b) for a, b in zip(widths[:-1], widths[1:]))
         # Масштаб признаков разный до ×74, у EMA-волатильности ещё больше: как у MLP — фиксированная
         # нормировка по статистикам train (`set_input_stats`). Буферы только при EMA-входе.
         if self.ema_scales:
             self.register_buffer('in_shift', torch.zeros(self.input_width))
             self.register_buffer('in_scale', torch.ones(self.input_width))
+
+    def set_ple_stats(self, lo, iw, mu) -> None:
+        with torch.no_grad():
+            self.ple_lo.copy_(torch.as_tensor(lo))
+            self.ple_iw.copy_(torch.as_tensor(iw))
+            self.ple_mu.copy_(torch.as_tensor(mu))
+
+    def encode(self, out):
+        """[x, (Δx)] → [x, (Δx), PLE − μ, (MLP)]. PLE считается по x, округлённому до float16: train хранится во
+        float16, сервер даёт float32, а края бинов дискретных колонок лежат ровно на их уровнях."""
+        parts = [out]
+        if self.ple_k:
+            z = out[..., :len(PLE_COLUMNS)].half().float().unsqueeze(-1)
+            codes = ((z - self.ple_lo) * self.ple_iw).clamp(0.0, 1.0) - self.ple_mu
+            parts.append(codes.flatten(-2))
+        enc = torch.cat(parts, -1) if len(parts) > 1 else out
+        if self.mlp is None:
+            return enc
+        hidden = enc
+        for layer in self.mlp:
+            hidden = torch.relu(layer(hidden))
+        return torch.cat([enc, hidden], -1)
 
     def set_input_stats(self, shift, scale) -> None:
         with torch.no_grad():
@@ -214,11 +263,17 @@ class ResidualStack(StackBase):
         attn = [features.new_zeros(batch, self.attn_window, 2 * self.attn_dim)
                 for _ in range(self.n_net_states - self.n_rnn_states)]
         prev = [features.new_zeros(batch, 1, features.shape[-1])] if self.diff_input else []
-        return rnn + attn + prev
+        mem = [features.new_zeros(batch, 1, self.cross_dim)] if self.cross_dim else []
+        win = [features.new_zeros(batch, BIN_WINDOW - 1, features.shape[-1])] if self.bin_mode else []
+        clock = ([features.new_zeros(batch, 1, features.shape[-1]),
+                  features.new_zeros(batch, 1, features.shape[-1] * len(CLOCK_SCALES))] if self.clock_mode else [])
+        return rnn + attn + prev + mem + win + clock
 
     def forward_net(self, out, states):
         if self.ema_scales:
             out = (out - self.in_shift) * self.in_scale
+        if self.ple_k or self.mlp is not None:
+            out = self.encode(out)
         x = self.inp(out)
         outgoing, attn_out = [], []
         for i, block in enumerate(self.blocks):

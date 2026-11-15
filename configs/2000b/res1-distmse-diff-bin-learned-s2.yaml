@@ -1,0 +1,5 @@
+note: "H23 (06.10), сид 2: R + поток + причинная BiN по окну 32 строк (z-score окна, клип 8). Рука learned: обучаемые γ/β по времени и каналам, смешивание λ. Тройка рук одного сида, полный valid через ONNX"
+extends: res1-distmse-diff-s2.yaml
+slug: wnn-res-2000-b1-l96-distmse-diff-bin-learned-s2
+train:
+  bin_mode: "learned"

@@ -1,0 +1,6 @@
+note: "H16 (07.10), сид 1: Gated DeltaNet с малой памятью — 2 головы × 16 вместо 4 × 32 (шаг прежний). Проверка гипотезы переобучения матричной памяти на 1900 посл.: при верной гипотезе малая память обобщает лучше"
+extends: gdn-h4d32-distmse-diff.yaml
+slug: wnn-gdn-2000-h2d16-distmse-diff
+train:
+  gdn_heads: 2
+  gdn_head_dim: 16
